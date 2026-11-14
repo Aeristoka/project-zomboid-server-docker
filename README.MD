@@ -1,6 +1,6 @@
 # Project Zomboid dedicated server container
 
-This Dockerfile downloads the Project Zombie dedicated server using SteamCMD. Will allow you to deploy with ease a server in Kubernetes, Docker...
+This Dockerfile downloads the Project Zomboid dedicated server using SteamCMD. Will allow you to deploy with ease a server in Kubernetes, Docker...
 
 The ready to use image is available here:
 
@@ -42,7 +42,7 @@ This image uses some env variables as arguments in the server command, allowing 
 
 `MAX_MEMORY:` Maximum memory limit for the JVM (e.g., 4096m).
 
-`MEMORY:` Amount of memory to use in the server JVM (e.g., 8096m). This variable is used as a fallback for both minimum and maximum memory if `MIN_MEMORY` and `MAX_MEMORY` are not defined.
+`MEMORY:` Amount of memory to use in the server JVM (e.g., 8192m). This variable is used as a fallback for both minimum and maximum memory if `MIN_MEMORY` and `MAX_MEMORY` are not defined.
 
 `JVM_ARGS:` Custom Java Virtual Machine arguments to pass to the server on startup. When set, these replace the built-in tuned defaults (`-XX:-OmitStackTraceInFastThrow -XX:ReservedCodeCacheSize=512m -Djava.net.preferIPv4Stack=true -XX:+AlwaysPreTouch -XX:+PerfDisableSharedMem -XX:+UseStringDeduplication`) instead of adding to them, so include every flag you want. If left unset, the defaults are used.
 

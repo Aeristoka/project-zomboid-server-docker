@@ -19,37 +19,42 @@ search_folder() {
             # Check if there is a "maps" folder within the "mods" directory
             if [ -d "$item/mods" ]; then
                 for mod_folder in "$item/mods"/*; do
-                    # Search both mod root (B41) and version subdirectories (B42, e.g. 42/ or common/)
-                    for maps_dir in "$mod_folder/media/maps" "$mod_folder"/*/media/maps; do
-                        if [ -d "$maps_dir" ]; then
+                    # Pick ONE maps folder per mod, most specific first: B42 version folders
+                    # (42/, 42.13/, newest first), then common/, any other subfolder, and the
+                    # mod root (B41) last. Copying every candidate mixed B41 and B42 files.
+                    candidates=()
+                    # Sort the folder names alone: sorting whole paths ranks "42/" above "42.9/".
+                    while IFS= read -r v; do
+                        [ -n "$v" ] && candidates+=("$mod_folder/$v/media/maps")
+                    done < <(for d in "$mod_folder"/[0-9]*/; do basename "$d"; done | sort -Vr)
+                    candidates+=("$mod_folder/common/media/maps" "$mod_folder"/*/media/maps "$mod_folder/media/maps")
 
-                            # Copy maps to map folder
-                            source_dirs=("$maps_dir"/*)
-                            map_dir="${STEAMAPPDIR}/media/maps"
+                    for maps_dir in "${candidates[@]}"; do
+                        [ -d "$maps_dir" ] || continue
 
-                            for source_dir in "${source_dirs[@]}"; do
-                                dir_name=$(basename "$source_dir")
-                                if [ ! -d "$map_dir/$dir_name" ]; then
-                                    echo "Found map(s). Copying $dir_name..."
-                                    # Copy only the map that is missing. Copying the whole
-                                    # folder re-copied (and overwrote) every map the mod
-                                    # ships as soon as a single one of them was missing.
-                                    cp -r "$source_dir" "${map_dir}"
-                                    echo "Successfully copied!"
-                                fi
-                            done
+                        map_dir="${STEAMAPPDIR}/media/maps"
 
-                            # Adds map names to a semicolon separated list and outputs it.
-                            map_list=""
-                            for dir in "$maps_dir"/*/; do
-                                if [ -d "$dir" ]; then
-                                    dir_name=$(basename "$dir")
-                                    map_list+="$dir_name;"
-                                fi
-                            done
-                            # Exports to .txt file to add to .ini file in entry.sh
-                            echo -n "$map_list" >> "${HOMEDIR}/maps.txt"
-                        fi
+                        for source_dir in "$maps_dir"/*/; do
+                            source_dir="${source_dir%/}"
+                            dir_name=$(basename "$source_dir")
+                            target="$map_dir/$dir_name"
+                            if [ ! -d "$target" ]; then
+                                echo "Found map(s). Copying $dir_name..."
+                                cp -r "$source_dir" "$map_dir" && touch "$target/.workshop-copy"
+                            elif [ -f "$target/.workshop-copy" ]; then
+                                # Copied by this script on an earlier start: pick up workshop updates.
+                                # Folders without the marker (vanilla maps) are never touched.
+                                cp -ru "$source_dir" "$map_dir"
+                            fi
+                        done
+
+                        # Adds map names to a semicolon separated list for entry.sh
+                        map_list=""
+                        for dir in "$maps_dir"/*/; do
+                            map_list+="$(basename "$dir");"
+                        done
+                        echo -n "$map_list" >> "${HOMEDIR}/maps.txt"
+                        break
                     done
                 done
             fi

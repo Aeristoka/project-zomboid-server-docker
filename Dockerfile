@@ -42,7 +42,7 @@ RUN for extra_locale in ${EXTRA_LOCALES}; do \
 RUN set -x \
   && mkdir -p "${STEAMAPPDIR}" \
   && chown -R "${USER}:${USER}" "${STEAMAPPDIR}" \
-  && if [ "${STEAMAPPBRANCH}" = "public" ]; then BETA_ARGS=""; \
+  && if [ -z "${STEAMAPPBRANCH}" ] || [ "${STEAMAPPBRANCH}" = "public" ]; then BETA_ARGS=""; \
      else BETA_ARGS="-beta ${STEAMAPPBRANCH}"; fi \
   && for attempt in 1 2 3; do \
        bash "${STEAMCMDDIR}/steamcmd.sh" +force_install_dir "${STEAMAPPDIR}" \
@@ -70,6 +70,6 @@ WORKDIR ${HOMEDIR}
 # Expose ports
 EXPOSE 16261-16262/udp \
   27015/tcp
-HEALTHCHECK --interval=2m --timeout=3s --start-period=10s --retries=5\
-  CMD nc -z -u -w 2 127.0.0.1 "${PORT:-16261}" || exit 1
+HEALTHCHECK --interval=2m --timeout=3s --start-period=10m --retries=5 \
+  CMD nc -z -u -w 2 "${IP:-127.0.0.1}" "${PORT:-16261}" || exit 1
 ENTRYPOINT ["/server/scripts/entry.sh"]

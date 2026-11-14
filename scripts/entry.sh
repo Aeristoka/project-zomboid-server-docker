@@ -159,7 +159,7 @@ if [ -n "${SERVERPRESET}" ]; then
     echo "*** INFO: New server will be created using the preset ${SERVERPRESET} ***"
     echo "*** Copying preset file from \"${STEAMAPPDIR}/media/lua/shared/Sandbox/${SERVERPRESET}.lua\" to \"${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua\" ***"
     mkdir -p "${HOMEDIR}/Zomboid/Server/"
-    cp -nf "${STEAMAPPDIR}/media/lua/shared/Sandbox/${SERVERPRESET}.lua" "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua"
+    cp -f "${STEAMAPPDIR}/media/lua/shared/Sandbox/${SERVERPRESET}.lua" "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua"
     sed -i "1s/return.*/SandboxVars = \{/" "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua"
     # Remove carriage return
     dos2unix "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua"
@@ -340,7 +340,7 @@ if [ -d "${WORKSHOP_CONTENT_DIR}" ]; then
     if [ -f "${SPAWNREGIONS_FILE}" ]; then
       IFS=";" read -ra strings <<< "$map_list"
       for string in "${strings[@]}"; do
-          if ! grep -q "$string" "${SPAWNREGIONS_FILE}"; then
+          if ! grep -qF "\"$string\"" "${SPAWNREGIONS_FILE}"; then
             if [ -e "${STEAMAPPDIR}/media/maps/$string/spawnpoints.lua" ]; then
               result="{ name = \"$string\", file = \"media/maps/$string/spawnpoints.lua\" },"
               sed -i "/function SpawnRegions()/,/return {/ {    /return {/ a\

@@ -71,11 +71,17 @@ function versionCompare(){
 ## Checking the latest built version    ##
 ##                                      ##
 ##########################################
-LATEST_IMAGES=`curl -L -s "https://registry.hub.docker.com/v2/repositories/${DOCKER_IMAGE}/tags?page_size=1024" | jq  '.results[]["name"]' | grep -iv "latest" | sort`
+LATEST_IMAGES=`curl -L -s "https://registry.hub.docker.com/v2/repositories/${DOCKER_IMAGE}/tags?page_size=1024" | jq  '.results[]["name"]' | grep -iv "latest" | sort -V`
 # Get the latest stable version
 LATEST_IMAGE_STABLE_VERSION=`echo "${LATEST_IMAGES}" | grep -i "release" | tail -n1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+" | sed 's/"//g'`
 # Get the latest unstable version.
 LATEST_IMAGE_UNSTABLE_VERSION=`echo "${LATEST_IMAGES}" | grep -i "unstable" | tail -n1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+" | sed 's/"//g'`
+# An empty answer (registry outage, rate limit) must stop the run: with no tags known the
+# script would think nothing is published and push over the existing version tag.
+if [ -z "${LATEST_IMAGES}" ]; then
+  echo "*** ERROR: could not read the tag list of ${DOCKER_IMAGE} from Docker Hub, aborting ***"
+  exit 1
+fi
 echo "Latest docker images version:"
 echo -e "\tRELEASE: ${LATEST_IMAGE_STABLE_VERSION}"
 echo -e "\tUNSTABLE: ${LATEST_IMAGE_UNSTABLE_VERSION}"
