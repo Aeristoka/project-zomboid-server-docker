@@ -135,6 +135,10 @@ if [ -n "${ADMINPASSWORD}" ]; then
   ARGS+=("-adminpassword" "${ADMINPASSWORD}")
 fi
 
+if [ "${ADMINPASSWORD}" == "ChangeMePlease" ]; then
+  echo "*** WARNING: ADMINPASSWORD is still the default value from .env.template. Change it, and remove it from .env after the first start since the server logs its arguments in clear text ***"
+fi
+
 # Server password (Doesn't work)
 #if [ -n "${PASSWORD}" ]; then
 #  ARGS+=("-password" "${PASSWORD}")

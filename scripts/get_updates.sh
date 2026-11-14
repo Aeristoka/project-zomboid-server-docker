@@ -71,7 +71,23 @@ function versionCompare(){
 ## Checking the latest built version    ##
 ##                                      ##
 ##########################################
-LATEST_IMAGES=`curl -L -s "https://registry.hub.docker.com/v2/repositories/${DOCKER_IMAGE}/tags?page_size=1024" | jq  '.results[]["name"]' | grep -iv "latest" | sort -V`
+# Docker Hub caps page_size at 100, so follow the "next" link until there are no more pages.
+# A failed or malformed page aborts the run: a truncated tag list would break the check that
+# keeps already published tags from being overwritten.
+LATEST_IMAGES=""
+TAGS_URL="https://registry.hub.docker.com/v2/repositories/${DOCKER_IMAGE}/tags?page_size=100"
+TAGS_PAGES=0
+while [ -n "${TAGS_URL}" ] && [ "${TAGS_PAGES}" -lt 50 ]; do
+  TAGS_PAGE=$(curl -L -s --max-time 30 "${TAGS_URL}")
+  if ! echo "${TAGS_PAGE}" | jq -e '.results' >/dev/null 2>&1; then
+    echo "*** ERROR: could not read the tag list of ${DOCKER_IMAGE} from Docker Hub (${TAGS_URL}), aborting ***"
+    exit 1
+  fi
+  LATEST_IMAGES+="$(echo "${TAGS_PAGE}" | jq '.results[]["name"]')"$'\n'
+  TAGS_URL=$(echo "${TAGS_PAGE}" | jq -r '.next // empty')
+  TAGS_PAGES=$((TAGS_PAGES + 1))
+done
+LATEST_IMAGES=$(echo "${LATEST_IMAGES}" | grep -iv "latest" | sort -V)
 # Get the latest stable version
 LATEST_IMAGE_STABLE_VERSION=`echo "${LATEST_IMAGES}" | grep -i "release" | tail -n1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+" | sed 's/"//g'`
 # Get the latest unstable version.
