@@ -1,73 +1,91 @@
 #!/bin/bash
+#
+# Usage: search_folder.sh <workshop content folder> [workshop id...]
+#
+# Makes the maps shipped by the given workshop items available in ${STEAMAPPDIR}/media/maps
+# and appends their names, semicolon separated, to ${HOMEDIR}/maps.txt for entry.sh.
+#
+# The maps are symlinked rather than copied: media/maps is inside the container, not on a
+# volume, so copies were made again (gigabytes for big maps) every time the container was
+# recreated and kept a second copy of every map on disk. A symlink is created instantly.
+#
+# Only the workshop items the server is configured to use are scanned. Steam keeps the
+# files of an unsubscribed item, so scanning the whole content folder kept adding the maps
+# of mods that had been removed from the server.
 
 # An empty folder would otherwise leave the glob unexpanded and the loops would run once
 # with a path that ends in a literal "*".
 shopt -s nullglob
 
-# Function to recursively search for a folder name
-search_folder() {
-    local search_dir="$1"
-    local items=("$search_dir"/*)
-    counter=1
+parent_folder="$1"
+shift
+map_dir="${STEAMAPPDIR}/media/maps"
 
-    for item in "${items[@]}"; do
+# Start from a clean slate on every run, so the maps of a removed mod disappear too:
+#  - every symlink in media/maps was made by this script (the game's own maps are folders);
+#  - folders holding the .workshop-copy marker were copied by older versions of it.
+# The game's own maps are never touched.
+for entry in "$map_dir"/*; do
+    if [ -L "$entry" ]; then
+        rm -f "$entry"
+    elif [ -f "$entry/.workshop-copy" ]; then
+        echo "Removing the copy of $(basename "$entry") made by an older version of this script, it will be linked instead"
+        rm -rf "$entry"
+    fi
+done
 
-        echo "Searching for maps: ($counter/${#items[@]})"
+if [ ! -d "$parent_folder" ] || [ "$#" -eq 0 ]; then
+    exit 0
+fi
 
-        # Check if the given directory exists
-        if [ -d "$search_dir" ]; then                
-            # Check if there is a "maps" folder within the "mods" directory
-            if [ -d "$item/mods" ]; then
-                for mod_folder in "$item/mods"/*; do
-                    # Pick ONE maps folder per mod, most specific first: B42 version folders
-                    # (42/, 42.13/, newest first), then common/, any other subfolder, and the
-                    # mod root (B41) last. Copying every candidate mixed B41 and B42 files.
-                    candidates=()
-                    # Sort the folder names alone: sorting whole paths ranks "42/" above "42.9/".
-                    while IFS= read -r v; do
-                        [ -n "$v" ] && candidates+=("$mod_folder/$v/media/maps")
-                    done < <(for d in "$mod_folder"/[0-9]*/; do basename "$d"; done | sort -Vr)
-                    candidates+=("$mod_folder/common/media/maps" "$mod_folder"/*/media/maps "$mod_folder/media/maps")
+# Links the maps of one workshop item, and lists them in maps.txt.
+search_item() {
+    local item="$1"
 
-                    for maps_dir in "${candidates[@]}"; do
-                        [ -d "$maps_dir" ] || continue
+    # Check if there is a "maps" folder within the "mods" directory
+    [ -d "$item/mods" ] || return
 
-                        map_dir="${STEAMAPPDIR}/media/maps"
+    for mod_folder in "$item/mods"/*; do
+        # Pick ONE maps folder per mod, most specific first: B42 version folders
+        # (42/, 42.13/, newest first), then common/, any other subfolder, and the
+        # mod root (B41) last. Linking every candidate mixed B41 and B42 files.
+        candidates=()
+        # Sort the folder names alone: sorting whole paths ranks "42/" above "42.9/".
+        while IFS= read -r v; do
+            [ -n "$v" ] && candidates+=("$mod_folder/$v/media/maps")
+        done < <(for d in "$mod_folder"/[0-9]*/; do basename "$d"; done | sort -Vr)
+        candidates+=("$mod_folder/common/media/maps" "$mod_folder"/*/media/maps "$mod_folder/media/maps")
 
-                        for source_dir in "$maps_dir"/*/; do
-                            source_dir="${source_dir%/}"
-                            dir_name=$(basename "$source_dir")
-                            target="$map_dir/$dir_name"
-                            if [ ! -d "$target" ]; then
-                                echo "Found map(s). Copying $dir_name..."
-                                cp -r "$source_dir" "$map_dir" && touch "$target/.workshop-copy"
-                            elif [ -f "$target/.workshop-copy" ]; then
-                                # Copied by this script on an earlier start: pick up workshop updates.
-                                # Folders without the marker (vanilla maps) are never touched.
-                                cp -ru "$source_dir" "$map_dir"
-                            fi
-                        done
+        for maps_dir in "${candidates[@]}"; do
+            [ -d "$maps_dir" ] || continue
 
-                        # Adds map names to a semicolon separated list for entry.sh
-                        map_list=""
-                        for dir in "$maps_dir"/*/; do
-                            map_list+="$(basename "$dir");"
-                        done
-                        echo -n "$map_list" >> "${HOMEDIR}/maps.txt"
-                        break
-                    done
-                done
-            fi
-        fi
-        ((counter++))
+            map_list=""
+            for source_dir in "$maps_dir"/*/; do
+                source_dir="${source_dir%/}"
+                dir_name=$(basename "$source_dir")
+                target="$map_dir/$dir_name"
+                if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+                    echo "Found map $dir_name, linking it"
+                    ln -s "$source_dir" "$target"
+                elif [ -L "$target" ]; then
+                    # Two mods ship a folder with the same name: the first one listed wins.
+                    echo "Map $dir_name is already provided by another mod, keeping that one"
+                fi
+                # Adds map names to a semicolon separated list for entry.sh
+                map_list+="$dir_name;"
+            done
+
+            echo -n "$map_list" >> "${HOMEDIR}/maps.txt"
+            break
+        done
     done
 }
 
-parent_folder="$1"
-
-if [ ! -d "$parent_folder" ]; then
-    exit 1
-fi
-
-# Call the search_folder function with the provided arguments
-search_folder "$parent_folder"
+counter=1
+for workshop_id in "$@"; do
+    echo "Searching for maps: ($counter/$#)"
+    if [ -d "$parent_folder/$workshop_id" ]; then
+        search_item "$parent_folder/$workshop_id"
+    fi
+    ((counter++))
+done

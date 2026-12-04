@@ -30,14 +30,23 @@ cd "${SCRIPT_DIR}/../"
 ##   0: Both versions are equal
 ##
 function versionCompare(){
-  A_LENGTH=`echo -n $1|sed 's/[^\.]*//g'|wc -m`
-  B_LENGTH=`echo -n $2|sed 's/[^\.]*//g'|wc -m`
+  # Anything that is not a version number (a scrape that picked up stray text) cannot be
+  # compared: say so instead of failing with "integer expression expected" and going on.
+  # An empty value is still accepted, and ranks below any version.
+  local v
+  for v in "$1" "$2"; do
+    if [ -n "${v}" ] && ! isVersion "${v}"; then
+      echo "error"
+      return 0
+    fi
+  done
+
+  local A_LENGTH B_LENGTH A B REVERSE CURRENT A_NUM B_NUM
+  A_LENGTH=$(echo -n "$1" | sed 's/[^.]*//g' | wc -m)
+  B_LENGTH=$(echo -n "$2" | sed 's/[^.]*//g' | wc -m)
 
   REVERSE=0
-  A=""
-  B=""
-
-  if [ ${B_LENGTH} -gt ${A_LENGTH} ]; then
+  if [ "${B_LENGTH}" -gt "${A_LENGTH}" ]; then
     A=$2
     B=$1
     REVERSE=1
@@ -47,23 +56,38 @@ function versionCompare(){
   fi
 
   CURRENT=1
-  A_NUM=`echo -n $A|cut -d "." -f${CURRENT}`
+  A_NUM=$(echo -n "$A" | cut -d "." -f"${CURRENT}")
 
   while [ "${A_NUM}" != "" ]; do
-    B_NUM=`echo -n $B|cut -d "." -f${CURRENT}`
+    B_NUM=$(echo -n "$B" | cut -d "." -f"${CURRENT}")
 
-    if [ "$B_NUM" == "" ] || [ $A_NUM -gt $B_NUM ]; then
-      if [ $REVERSE == 1 ]; then echo -1; else echo 1; fi
+    if [ "$B_NUM" == "" ] || [ "$((10#$A_NUM))" -gt "$((10#$B_NUM))" ]; then
+      if [ "$REVERSE" == 1 ]; then echo -1; else echo 1; fi
       return 0;
-    elif [ $B_NUM -gt $A_NUM ]; then
-      if [ $REVERSE == 1 ]; then echo 1; else echo -1; fi
+    elif [ "$((10#$B_NUM))" -gt "$((10#$A_NUM))" ]; then
+      if [ "$REVERSE" == 1 ]; then echo 1; else echo -1; fi
       return 0;
     fi
 
-    CURRENT=$((${CURRENT} + 1))
-    A_NUM=`echo -n $A|cut -d "." -f${CURRENT}`
+    CURRENT=$((CURRENT + 1))
+    A_NUM=$(echo -n "$A" | cut -d "." -f"${CURRENT}")
   done
   echo 0
+}
+
+# True when the argument is a version number such as 42, 42.13 or 42.13.1.
+function isVersion(){
+  [[ "$1" =~ ^[0-9]+(\.[0-9]+)*$ ]]
+}
+
+# Prints the argument when it is a version number. Otherwise warns on stderr, naming the
+# source, and prints nothing, which every comparison below treats as "no version found".
+function sanitizeVersion(){
+  if [ -z "$1" ] || isVersion "$1"; then
+    echo "$1"
+  else
+    echo "*** WARNING: ignoring '$1' from $2, it is not a version number ***" >&2
+  fi
 }
 
 ##########################################
@@ -92,6 +116,8 @@ LATEST_IMAGES=$(echo "${LATEST_IMAGES}" | grep -iv "latest" | sort -V)
 LATEST_IMAGE_STABLE_VERSION=`echo "${LATEST_IMAGES}" | grep -i "release" | tail -n1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+" | sed 's/"//g'`
 # Get the latest unstable version.
 LATEST_IMAGE_UNSTABLE_VERSION=`echo "${LATEST_IMAGES}" | grep -i "unstable" | tail -n1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+" | sed 's/"//g'`
+LATEST_IMAGE_STABLE_VERSION=$(sanitizeVersion "${LATEST_IMAGE_STABLE_VERSION}" "the Docker Hub tags (stable)")
+LATEST_IMAGE_UNSTABLE_VERSION=$(sanitizeVersion "${LATEST_IMAGE_UNSTABLE_VERSION}" "the Docker Hub tags (unstable)")
 # An empty answer (registry outage, rate limit) must stop the run: with no tags known the
 # script would think nothing is published and push over the existing version tag.
 if [ -z "${LATEST_IMAGES}" ]; then
@@ -163,15 +189,15 @@ grep -oE "[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+" | sort | uniq)
 # Sometimes a pinned post hiddens the latest version, so all versions will be checked
 LATEST_FORUM_STABLE_VERSION=0.0.0
 for version in $LATEST_FORUM_STABLE_VERSIONS; do
-  COMPARE_VERSION=$(versionCompare ${LATEST_FORUM_STABLE_VERSION} ${version})
-  if [ $COMPARE_VERSION == -1 ]; then
+  COMPARE_VERSION=$(versionCompare "${LATEST_FORUM_STABLE_VERSION}" "${version}")
+  if [ "${COMPARE_VERSION}" == -1 ]; then
     LATEST_FORUM_STABLE_VERSION=$version
   fi
 done
 LATEST_FORUM_UNSTABLE_VERSION=0.0.0
 for version in $LATEST_FORUM_UNSTABLE_VERSIONS; do
-  COMPARE_VERSION=$(versionCompare ${LATEST_FORUM_UNSTABLE_VERSION} ${version})
-  if [ $COMPARE_VERSION == -1 ]; then
+  COMPARE_VERSION=$(versionCompare "${LATEST_FORUM_UNSTABLE_VERSION}" "${version}")
+  if [ "${COMPARE_VERSION}" == -1 ]; then
     LATEST_FORUM_UNSTABLE_VERSION=$version
   fi
 done
@@ -193,6 +219,8 @@ UNSTABLE_TEXT="IWBUMS Beta"
 WEBPAGE_DATA=`curl "${PZ_URL_WEB}" 2>/dev/null`
 LATEST_WEBPAGE_STABLE_VERSION=`echo "${WEBPAGE_DATA}" | grep -i "${STABLE_TEXT}" | head -n1 | cut -d ":" -f2 | awk '{print $1}'`
 LATEST_WEBPAGE_UNSTABLE_VERSION=`echo "${WEBPAGE_DATA}" | grep -i "${UNSTABLE_TEXT}" | head -n1 | cut -d ":" -f2 | awk '{print $1}'`
+LATEST_WEBPAGE_STABLE_VERSION=$(sanitizeVersion "${LATEST_WEBPAGE_STABLE_VERSION}" "the website (stable)")
+LATEST_WEBPAGE_UNSTABLE_VERSION=$(sanitizeVersion "${LATEST_WEBPAGE_UNSTABLE_VERSION}" "the website (unstable)")
 
 echo -e "\n\nLatest website versions:"
 echo -e "\tRELEASE: ${LATEST_WEBPAGE_STABLE_VERSION}"
@@ -206,16 +234,16 @@ echo -e "\tUNSTABLE: ${LATEST_WEBPAGE_UNSTABLE_VERSION}"
 ##################################
 
 LATEST_STABLE_VERSION=""
-LATEST_STABLE_VERSION_COMPARE=$(versionCompare ${LATEST_FORUM_STABLE_VERSION} ${LATEST_WEBPAGE_STABLE_VERSION})
-if [ $LATEST_STABLE_VERSION_COMPARE == -1 ]; then
+LATEST_STABLE_VERSION_COMPARE=$(versionCompare "${LATEST_FORUM_STABLE_VERSION}" "${LATEST_WEBPAGE_STABLE_VERSION}")
+if [ "${LATEST_STABLE_VERSION_COMPARE}" == -1 ]; then
   LATEST_STABLE_VERSION=$LATEST_WEBPAGE_STABLE_VERSION
 else
   LATEST_STABLE_VERSION=$LATEST_FORUM_STABLE_VERSION
 fi
 
 LATEST_UNSTABLE_VERSION=""
-LATEST_UNSTABLE_VERSION_COMPARE=$(versionCompare ${LATEST_FORUM_UNSTABLE_VERSION} ${LATEST_WEBPAGE_UNSTABLE_VERSION})
-if [ $LATEST_UNSTABLE_VERSION_COMPARE == -1 ]; then
+LATEST_UNSTABLE_VERSION_COMPARE=$(versionCompare "${LATEST_FORUM_UNSTABLE_VERSION}" "${LATEST_WEBPAGE_UNSTABLE_VERSION}")
+if [ "${LATEST_UNSTABLE_VERSION_COMPARE}" == -1 ]; then
   LATEST_UNSTABLE_VERSION=$LATEST_WEBPAGE_UNSTABLE_VERSION
 else
   LATEST_UNSTABLE_VERSION=$LATEST_FORUM_UNSTABLE_VERSION
@@ -225,22 +253,22 @@ echo -e "\n\nDetected real latest versions (forum and website):"
 echo -e "\tRELEASE: ${LATEST_STABLE_VERSION}"
 echo -e "\tUNSTABLE: ${LATEST_UNSTABLE_VERSION}"
 
-if [ ${BUILD_UNSTABLE_VERSIONS} == true ]; then
+if [ "${BUILD_UNSTABLE_VERSIONS}" == true ]; then
   echo -e "\n\n****************************************************************************"
   echo "The unstable image build is enabled. Checking latest version..."
 
-  NEW_VERSION=$(versionCompare ${LATEST_UNSTABLE_VERSION} ${LATEST_IMAGE_UNSTABLE_VERSION})
+  NEW_VERSION=$(versionCompare "${LATEST_UNSTABLE_VERSION}" "${LATEST_IMAGE_UNSTABLE_VERSION}")
 
   # Project Zomboid does not always have an open beta. When Build 42 became stable the
   # "unstable" beta was removed from Steam, but the forum and the website keep reporting a
   # version for it (the very same one as the stable build), so the script went on trying
   # to build it and SteamCMD answered "ERROR! Failed to set beta 'unstable'" every time.
   # A beta is only worth building while it is actually ahead of the stable build.
-  UNSTABLE_AHEAD=$(versionCompare ${LATEST_UNSTABLE_VERSION} ${LATEST_STABLE_VERSION})
+  UNSTABLE_AHEAD=$(versionCompare "${LATEST_UNSTABLE_VERSION}" "${LATEST_STABLE_VERSION}")
 
   if [ "${UNSTABLE_AHEAD}" != 1 ]; then
     echo -e "\n\nThe detected unstable version (${LATEST_UNSTABLE_VERSION}) is not ahead of the stable one (${LATEST_STABLE_VERSION}), so there is no open beta right now. Skipping the unstable image.\n\n"
-  elif [ "${FORCE_BUILD}" == "true" ] || [ "${UNSTABLE_OUTDATED}" == "true" ] || [ "${LATEST_IMAGE_UNSTABLE_VERSION}" == "" ] || [ $NEW_VERSION == 1 ]; then
+  elif [ "${FORCE_BUILD}" == "true" ] || [ "${UNSTABLE_OUTDATED}" == "true" ] || [ "${LATEST_IMAGE_UNSTABLE_VERSION}" == "" ] || [ "${NEW_VERSION}" == 1 ]; then
     if [ "${FORCE_BUILD}" == "true" ]; then
       echo -e "\n\nFORCE_BUILD is set, rebuilding the unstable image ($LATEST_UNSTABLE_VERSION) as a new revision...\n"
     elif [ "${UNSTABLE_OUTDATED}" == "true" ]; then
@@ -273,9 +301,9 @@ if [ ${BUILD_UNSTABLE_VERSIONS} == true ]; then
     docker build --compress --no-cache --build-arg STEAMAPPBRANCH=unstable -t ${DOCKER_IMAGE}:latest-unstable -t ${DOCKER_IMAGE}:${UNSTABLE_TAG} . || exit 1
     docker push ${DOCKER_IMAGE}:${UNSTABLE_TAG} || exit 1
     docker push ${DOCKER_IMAGE}:latest-unstable || exit 1
-  elif [ $NEW_VERSION == 0 ]; then
+  elif [ "${NEW_VERSION}" == 0 ]; then
     echo -e "\n\nThere is no new unstable version of the Zomboid server\n\n"
-  elif [ $NEW_VERSION == -1 ]; then
+  elif [ "${NEW_VERSION}" == -1 ]; then
     echo -e "\n\nServer unstable version (${LATEST_UNSTABLE_VERSION}) is lower than latest docker version (${LATEST_IMAGE_UNSTABLE_VERSION})... Please, check this script because maybe is not working correctly\n\n"
   else
     echo -e "\n\nThere was an unknown error checking the unstable version.\n\n"
@@ -286,9 +314,9 @@ fi
 
 echo -e "\n\n****************************************************************************"
 echo "Checking the latest stable version..."
-NEW_VERSION=$(versionCompare ${LATEST_STABLE_VERSION} ${LATEST_IMAGE_STABLE_VERSION})
+NEW_VERSION=$(versionCompare "${LATEST_STABLE_VERSION}" "${LATEST_IMAGE_STABLE_VERSION}")
 
-if [ "${FORCE_BUILD}" == "true" ] || [ "${STABLE_OUTDATED}" == "true" ] || [ "${LATEST_IMAGE_STABLE_VERSION}" == "" ] || [ $NEW_VERSION == 1 ]; then
+if [ "${FORCE_BUILD}" == "true" ] || [ "${STABLE_OUTDATED}" == "true" ] || [ "${LATEST_IMAGE_STABLE_VERSION}" == "" ] || [ "${NEW_VERSION}" == 1 ]; then
   if [ "${FORCE_BUILD}" == "true" ]; then
     echo -e "\n\nFORCE_BUILD is set, rebuilding the stable image ($LATEST_STABLE_VERSION) as a new revision...\n"
   elif [ "${STABLE_OUTDATED}" == "true" ]; then
@@ -326,9 +354,9 @@ if [ "${FORCE_BUILD}" == "true" ] || [ "${STABLE_OUTDATED}" == "true" ] || [ "${
   docker push ${DOCKER_IMAGE}:${STABLE_TAG} || exit 1
   docker push ${DOCKER_IMAGE}:latest-release || exit 1
   docker push ${DOCKER_IMAGE}:latest || exit 1
-elif [ $NEW_VERSION == 0 ]; then
+elif [ "${NEW_VERSION}" == 0 ]; then
   echo -e "\n\nThere is no new stable version of the Zomboid server\n\n"
-elif [ $NEW_VERSION == -1 ]; then
+elif [ "${NEW_VERSION}" == -1 ]; then
   echo -e "\n\nServer stable version (${LATEST_STABLE_VERSION}) is lower than latest docker version (${LATEST_IMAGE_STABLE_VERSION})... Please, check this script because maybe is not working correctly\n\n"
 else
   echo -e "\n\nThere was an unknown error checking the stable version.\n\n"

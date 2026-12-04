@@ -16,7 +16,7 @@ This image uses some env variables as arguments in the server command, allowing 
 
 `ADMINUSERNAME:` Sets the administrator username, otherwise `admin` will be used.
 
-`ADMINPASSWORD:` Sets or changes the admin password. Is mandatory at first startup or will fail. I recommend to remove it once the server is started because the server logs every argument in clear text (if doesn't cares, you can leave it).
+`ADMINPASSWORD:` Sets the password of the admin account when the server is created. Is mandatory at first startup or will fail. It is only passed to the server while the server's player database (`Zomboid/db/<SERVERNAME>.db`) does not exist yet, because the server logs every argument in clear text; once the server exists it is ignored, and you can remove it. Change the admin password in game after that.
 
 `PASSWORD:` Sets or changes server password. Is optional.
 
@@ -38,13 +38,23 @@ This image uses some env variables as arguments in the server command, allowing 
 
 `IP:` Set the interface IP where the server will listen. By default all the interfaces.
 
-`MIN_MEMORY:` Initial memory allocation for the JVM (e.g., 2048m).
+`MIN_MEMORY:` Initial memory allocation for the JVM (e.g., 2048m). Overrides `MEMORY` for the initial heap.
 
-`MAX_MEMORY:` Maximum memory limit for the JVM (e.g., 4096m).
+`MAX_MEMORY:` Maximum memory limit for the JVM (e.g., 4096m). Overrides `MEMORY` for the maximum heap.
 
-`MEMORY:` Amount of memory to use in the server JVM (e.g., 8192m). This variable is used as a fallback for both minimum and maximum memory if `MIN_MEMORY` and `MAX_MEMORY` are not defined.
+`MEMORY:` Amount of memory to use in the server JVM (e.g., 8192m), used as both the initial and the maximum heap unless `MIN_MEMORY` or `MAX_MEMORY` replaces one of them. When none of the three is set, the game's own default applies (`-Xmx8g` in `ProjectZomboid64.json`). The container needs roughly 1 to 1.5 GB on top of the heap, so keep that headroom if you set a memory limit on it.
 
-`JVM_ARGS:` Custom Java Virtual Machine arguments to pass to the server on startup. When set, these replace the built-in tuned defaults (`-XX:-OmitStackTraceInFastThrow -XX:ReservedCodeCacheSize=512m -Djava.net.preferIPv4Stack=true -XX:+AlwaysPreTouch -XX:+PerfDisableSharedMem -XX:+UseStringDeduplication`) instead of adding to them, so include every flag you want. If left unset, the defaults are used.
+`JVM_ARGS:` Custom Java Virtual Machine arguments to pass to the server on startup. When set, these replace the built-in tuned defaults instead of adding to them, so include every flag you want. If left unset, the defaults are used. To add a flag to the defaults, use `JVM_EXTRA_ARGS` instead. The defaults are:
+
+```
+-XX:ReservedCodeCacheSize=512m -Djava.net.preferIPv4Stack=true -XX:+AlwaysPreTouch -XX:+PerfDisableSharedMem -XX:+UseStringDeduplication -XX:+UseCompactObjectHeaders -XX:+ExitOnOutOfMemoryError -Xlog:gc*:file=/home/steam/Zomboid/gc.log:time,uptime,level,tags:filecount=5,filesize=20m
+```
+
+The game's own `ProjectZomboid64.json` already selects ZGC and sets `-XX:-OmitStackTraceInFastThrow`. The GC log rotates through 5 files of 20 MB in the data folder.
+
+`JVM_EXTRA_ARGS:` JVM arguments added after the defaults (or after `JVM_ARGS` when it is set). When a flag is given twice the last one wins, so this can also override a default. For example `JVM_EXTRA_ARGS=-XX:+UseTransparentHugePages` (see [Transparent huge pages](#transparent-huge-pages)).
+
+`JVM_ARGS` and `JVM_EXTRA_ARGS` are split on whitespace and quotes are not interpreted, so a single value cannot contain a space. Before the server starts, the flags are tried on the bundled JVM: a flag the JVM rejects stops the container with a clear error instead of a server that never comes up.
 
 `MODFOLDERS`: Mod folders to use to load the game mods. Allowed options are workshop, steam, and mods. Options must be separated by comma, for example: workshop,steam,mods
 
@@ -78,7 +88,7 @@ For example, [PZMM](https://github.com/SEVNC3/pz-mod-manager) (free, open source
 
 Mods will install on second server start
 
-Maps are added on the same start on which the mods are detected, right after the workshop items have been downloaded.
+Maps are added on the same start on which the mods are detected, right after the workshop items have been downloaded. Only the workshop items listed in `WorkshopItems=` are scanned, and their map folders are linked (not copied) into the game's `media/maps` folder. The maps added this way are remembered in `Zomboid/Server/<SERVERNAME>_automaps.txt`, so when a mod is removed its maps are removed from `Map=` too, while the entries you added by hand are kept.
 
 ## Build time environment variables
 
@@ -91,6 +101,28 @@ This will work only when using the `docker compose` command. If you are building
 ```bash
 docker build --compress --no-cache --build-arg STEAMAPPBRANCH=<branch-name> .
 ```
+
+## Transparent huge pages
+
+The server's heap can be backed by transparent huge pages, which noticeably reduces the cost of memory access with a large heap. ZGC keeps the heap in shared memory, so this needs the host's `shmem_enabled` setting to allow it:
+
+```bash
+cat /sys/kernel/mm/transparent_hugepage/shmem_enabled
+```
+
+If it shows `[never]` or `[deny]`, switch it to `advise` (only programs that ask for huge pages use them):
+
+```bash
+echo advise | sudo tee /sys/kernel/mm/transparent_hugepage/shmem_enabled
+```
+
+That lasts until the next reboot. To keep it, add `transparent_hugepage_shmem=advise` to the kernel command line, or create a tmpfiles rule:
+
+```bash
+echo 'w /sys/kernel/mm/transparent_hugepage/shmem_enabled - - - - advise' | sudo tee /etc/tmpfiles.d/thp-shmem.conf
+```
+
+Then add `-XX:+UseTransparentHugePages` to `JVM_EXTRA_ARGS`. With `-Xlog:gc+init` added too, the server log shows `Large Page Support: Enabled (Transparent)`, and on the host `grep ShmemHugePages /proc/meminfo` shows how much of the heap the huge pages back.
 
 ## Soft Reset
 

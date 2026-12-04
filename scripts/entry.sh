@@ -17,19 +17,52 @@ early_shutdown() {
 }
 trap early_shutdown TERM INT
 
+# Runs a command in the background and waits for it, so a shutdown signal received while
+# it runs is handled straight away by early_shutdown (see above). Returns its exit status.
+run_interruptible() {
+  "$@" &
+  EARLY_CHILD=$!
+  wait "${EARLY_CHILD}"
+  local status=$?
+  EARLY_CHILD=""
+  return "${status}"
+}
+
+# True for "1" and for "true" in any letter case, the values every boolean variable accepts.
+is_true() {
+  [ "$1" == "1" ] || [ "${1,,}" == "true" ]
+}
+
+# True for "0" and for "false" in any letter case.
+is_false() {
+  [ "$1" == "0" ] || [ "${1,,}" == "false" ]
+}
+
+# Hands the given folders to the server user, touching only what it does not own yet.
+# `chown -R` rewrites the owner of every file even when it is already right, and each such
+# change updates the file's ctime: a metadata write per file on every start (a copy-on-write
+# one on btrfs) for a world of hundreds of thousands of files, and ctime based backup tools
+# then see the whole save as changed. Symlinks are changed themselves (-h), never followed.
+fix_ownership() {
+  find "$@" \( \! -user "${USER}" -o \! -group "${USER}" \) -exec chown -h "${USER}:${USER}" {} +
+}
+
+# Where the server keeps its data. CACHEDIR moves it (the -cachedir argument).
+ZOMBOID_DIR="${CACHEDIR:-${HOMEDIR}/Zomboid}"
+
 #####################################
 #                                   #
 # Force an update if the env is set #
 #                                   #
 #####################################
 
-if [ "${FORCESTEAMCLIENTSOUPDATE}" == "1" ] || [ "${FORCESTEAMCLIENTSOUPDATE,,}" == "true" ]; then
+if is_true "${FORCESTEAMCLIENTSOUPDATE}"; then
   echo "FORCESTEAMCLIENTSOUPDATE variable is set, updating steamclient.so in Zomboid's server"
   cp "${STEAMCMDDIR}/linux64/steamclient.so" "${STEAMAPPDIR}/linux64/steamclient.so"
   cp "${STEAMCMDDIR}/linux32/steamclient.so" "${STEAMAPPDIR}/steamclient.so"
 fi
 
-if [ "${FORCEUPDATE}" == "1" ] || [ "${FORCEUPDATE,,}" == "true" ]; then
+if is_true "${FORCEUPDATE}"; then
   echo "FORCEUPDATE variable is set, so the server will be updated right now"
   # The public branch is not a beta: passing `-beta public` makes SteamCMD look for a
   # non existent beta, so the update silently does nothing and the server keeps running
@@ -40,12 +73,9 @@ if [ "${FORCEUPDATE}" == "1" ] || [ "${FORCEUPDATE,,}" == "true" ]; then
   else
     STEAMAPPBRANCH_ARGS=(-beta "${STEAMAPPBRANCH}")
   fi
-  bash "${STEAMCMDDIR}/steamcmd.sh" +force_install_dir "${STEAMAPPDIR}" +login anonymous +app_update "${STEAMAPPID}" "${STEAMAPPBRANCH_ARGS[@]}" validate +quit &
-  EARLY_CHILD=$!
-  wait "${EARLY_CHILD}"
-  EARLY_CHILD=""
+  run_interruptible bash "${STEAMCMDDIR}/steamcmd.sh" +force_install_dir "${STEAMAPPDIR}" +login anonymous +app_update "${STEAMAPPID}" "${STEAMAPPBRANCH_ARGS[@]}" validate +quit
   # steamcmd runs as root here, so hand the updated game files back to the server user.
-  chown -R "${USER}:${USER}" "${STEAMAPPDIR}"
+  run_interruptible fix_ownership "${STEAMAPPDIR}"
 fi
 
 
@@ -56,49 +86,141 @@ fi
 ######################################
 # Arguments are collected in an array so that every value is passed to the server as a
 # single argument, no matter what characters it contains.
-ARGS=()
+#
+# The ProjectZomboid64 launcher (run by start-server.sh) hands everything before "--" to
+# the JVM, after the vmArgs of ProjectZomboid64.json, and everything after it to the game.
+# When a JVM flag is given twice the last one wins, so these override the JSON file.
+JVM_OPTS=()
 
 # Set the server memory. Units are accepted (1024m=1Gig, 2048m=2Gig, 4096m=4Gig): Example: 1024m
-if [ -n "${MIN_MEMORY}" ] && [ -n "${MAX_MEMORY}" ]; then
-  ARGS+=("-Xms${MIN_MEMORY}" "-Xmx${MAX_MEMORY}")
-elif [ -n "${MEMORY}" ]; then
-  ARGS+=("-Xms${MEMORY}" "-Xmx${MEMORY}")
+# MIN_MEMORY and MAX_MEMORY each override MEMORY on their own. With none of them set, the
+# -Xmx8g of ProjectZomboid64.json applies.
+if [ -n "${MIN_MEMORY:-${MEMORY}}" ]; then
+  JVM_OPTS+=("-Xms${MIN_MEMORY:-${MEMORY}}")
+fi
+if [ -n "${MAX_MEMORY:-${MEMORY}}" ]; then
+  JVM_OPTS+=("-Xmx${MAX_MEMORY:-${MEMORY}}")
 fi
 
-# JVM performance arguments (uses JVM_ARGS from .env if defined, otherwise defaults to tuned parameters)
+# Tuned JVM defaults. The JSON file already selects ZGC (generational on the bundled JDK 25)
+# and sets -XX:-OmitStackTraceInFastThrow, so neither is repeated here.
+#  - UseCompactObjectHeaders: smaller objects (JDK 25), typically 10-20% less heap in use.
+#  - ExitOnOutOfMemoryError: exit instead of limping on, so the restart policy recovers it.
+#  - The GC log rotates through 5 files of 20 MB in the data folder.
 DEFAULT_JVM_ARGS=(
-  "-XX:-OmitStackTraceInFastThrow"
   "-XX:ReservedCodeCacheSize=512m"
   "-Djava.net.preferIPv4Stack=true"
   "-XX:+AlwaysPreTouch"
   "-XX:+PerfDisableSharedMem"
   "-XX:+UseStringDeduplication"
+  "-XX:+UseCompactObjectHeaders"
+  "-XX:+ExitOnOutOfMemoryError"
+  "-Xlog:gc*:file=${ZOMBOID_DIR}/gc.log:time,uptime,level,tags:filecount=5,filesize=20m"
 )
 
+# JVM_ARGS replaces the defaults; JVM_EXTRA_ARGS is appended to whichever list is used.
+# Both are split on whitespace and quotes are not interpreted, so no value can contain a space.
 if [ -n "${JVM_ARGS}" ]; then
   read -ra CUSTOM_JVM_ARGS <<< "${JVM_ARGS}"
-  ARGS+=("${CUSTOM_JVM_ARGS[@]}")
+  JVM_OPTS+=("${CUSTOM_JVM_ARGS[@]}")
 else
-  ARGS+=("${DEFAULT_JVM_ARGS[@]}")
+  JVM_OPTS+=("${DEFAULT_JVM_ARGS[@]}")
+fi
+if [ -n "${JVM_EXTRA_ARGS}" ]; then
+  read -ra EXTRA_JVM_ARGS <<< "${JVM_EXTRA_ARGS}"
+  JVM_OPTS+=("${EXTRA_JVM_ARGS[@]}")
 fi
 
 # Option to perform a Soft Reset
-if [ "${SOFTRESET}" == "1" ] || [ "${SOFTRESET,,}" == "true" ]; then
-  ARGS+=("-Dsoftreset")
+if is_true "${SOFTRESET}"; then
+  JVM_OPTS+=("-Dsoftreset")
 fi
 
-# End of Java arguments
-ARGS+=("--")
+# A JVM flag the JVM rejects stops the server from starting, and with a restart policy the
+# container then restarts over and over with the cause buried in the log. Try the flags on
+# the bundled JVM first and stop with a clear message instead. The trial run must not cost
+# anything: -Xmx only reserves address space, but ZGC really allocates -Xms, so -Xms and
+# pre-touch are left out (and -Xms is compared with -Xmx here instead). Log files go to a
+# throwaway path so the real GC log is not rotated.
+
+# Prints a JVM size (1024k, 2048m, 8g, 1t, or plain bytes) in bytes, nothing if malformed.
+jvm_size_bytes() {
+  local value="${1,,}" factor=1
+  case "${value}" in
+    *k) factor=1024; value="${value%k}" ;;
+    *m) factor=$((1024 ** 2)); value="${value%m}" ;;
+    *g) factor=$((1024 ** 3)); value="${value%g}" ;;
+    *t) factor=$((1024 ** 4)); value="${value%t}" ;;
+  esac
+  [[ "${value}" =~ ^[0-9]+$ ]] && echo $((10#${value} * factor))
+}
+
+check_jvm_options() {
+  local java="${STEAMAPPDIR}/jre64/bin/java"
+  local check_log="/tmp/pz-jvm-check.log"
+  local opts=("-XX:+UseZGC") opt selectors output rest output_text
+  local xms="" xmx="" xms_bytes xmx_bytes
+
+  # The last occurrence wins, as in the JVM.
+  for opt in "${JVM_OPTS[@]}"; do
+    case "${opt}" in
+      -Xms*) xms="${opt#-Xms}" ;;
+      -Xmx*) xmx="${opt#-Xmx}" ;;
+    esac
+  done
+  if [ -n "${xms}" ] && [ -n "${xmx}" ]; then
+    xms_bytes=$(jvm_size_bytes "${xms}")
+    xmx_bytes=$(jvm_size_bytes "${xmx}")
+    if [ -n "${xms_bytes}" ] && [ -n "${xmx_bytes}" ] && [ "${xms_bytes}" -gt "${xmx_bytes}" ]; then
+      echo "*** ERROR: the initial heap (-Xms${xms}) is larger than the maximum heap (-Xmx${xmx}), so the server cannot start. Check MEMORY, MIN_MEMORY and MAX_MEMORY ***"
+      exit 1
+    fi
+  fi
+
+  if [ ! -x "${java}" ]; then
+    echo "*** WARNING: ${java} not found, skipping the JVM options check ***"
+    return 0
+  fi
+
+  for opt in "${JVM_OPTS[@]}"; do
+    case "${opt}" in
+      -Xms*|-XX:+AlwaysPreTouch) continue ;;
+      -Xlog:*:*)
+        # -Xlog:<selectors>:<output>:<decorators>:<options>. Any output but stdout or stderr
+        # is a file, written as file=<path> or as a bare path.
+        IFS=":" read -r selectors output rest <<< "${opt#-Xlog:}"
+        if [ -n "${output}" ] && [ "${output}" != "stdout" ] && [ "${output}" != "stderr" ]; then
+          opt="-Xlog:${selectors}:file=${check_log}${rest:+:${rest}}"
+        fi
+        ;;
+    esac
+    opts+=("${opt}")
+  done
+
+  if ! output_text=$(runuser -u "${USER}" -- "${java}" "${opts[@]}" -Xms16m -version 2>&1); then
+    echo "*** ERROR: the JVM refused the JVM options, so the server cannot start. Check JVM_ARGS, JVM_EXTRA_ARGS and the memory variables ***"
+    echo "*** JVM options: ${JVM_OPTS[*]} ***"
+    echo "*** JVM output (log file paths are replaced for this check): ***"
+    echo "${output_text}"
+    rm -f "${check_log}"*
+    exit 1
+  fi
+  rm -f "${check_log}"*
+}
+check_jvm_options
+
+# Java arguments, then the game arguments after "--"
+ARGS=("${JVM_OPTS[@]}" "--")
 
 # Runs a coop server instead of a dedicated server. Disables the default admin from being accessible.
 # - Default: Disabled
-if [ "${COOP}" == "1" ] || [ "${COOP,,}" == "true" ]; then
+if is_true "${COOP}"; then
   ARGS+=("-coop")
 fi
 
 # Disables Steam integration on server.
 # - Default: Enabled
-if [ "${NOSTEAM}" == "1" ] || [ "${NOSTEAM,,}" == "true" ]; then
+if is_true "${NOSTEAM}"; then
   ARGS+=("-nosteam")
 fi
 
@@ -118,8 +240,16 @@ fi
 
 # Launches the game in debug mode.
 # - Default: Disabled
-if [ "${DEBUG}" == "1" ] || [ "${DEBUG,,}" == "true" ]; then
+if is_true "${DEBUG}"; then
   ARGS+=("-debug")
+fi
+
+# You can choose a different servername by using this option when starting the server.
+if [ -n "${SERVERNAME}" ]; then
+  ARGS+=("-servername" "${SERVERNAME}")
+else
+  # If not servername is set, use the default name in the next steps
+  SERVERNAME="servertest"
 fi
 
 # Option to set the admin username. Current admins will not be changed.
@@ -128,29 +258,25 @@ if [ -n "${ADMINUSERNAME}" ]; then
 fi
 
 # Option to bypasses the enter-a-password prompt when creating a server.
-# This option is mandatory the first startup or will be asked in console and startup will fail.
-# Once is launched and data is created, then can be removed without problem.
-# Is recommended to remove it, because the server logs the arguments in clear text, so Admin password will be sent to log in every startup.
+# It is only needed on the first start, while the server creates its player database and
+# the admin account in it. The server logs its arguments in clear text and every process
+# in the container can read them, so it is only passed while that database does not exist.
+SERVER_DB="${ZOMBOID_DIR}/db/${SERVERNAME}.db"
 if [ -n "${ADMINPASSWORD}" ]; then
-  ARGS+=("-adminpassword" "${ADMINPASSWORD}")
-fi
-
-if [ "${ADMINPASSWORD}" == "ChangeMePlease" ]; then
-  echo "*** WARNING: ADMINPASSWORD is still the default value from .env.template. Change it, and remove it from .env after the first start since the server logs its arguments in clear text ***"
+  if [ -f "${SERVER_DB}" ]; then
+    echo "*** INFO: ADMINPASSWORD is ignored because the server already exists (${SERVER_DB}). It is only used to create the admin account on the first start, so you can remove it from your env file. Change the admin password in game instead ***"
+  else
+    ARGS+=("-adminpassword" "${ADMINPASSWORD}")
+    if [ "${ADMINPASSWORD}" == "ChangeMePlease" ]; then
+      echo "*** WARNING: ADMINPASSWORD is still the default value from .env.template, and the admin account is about to be created with it. Change it before starting a new server ***"
+    fi
+  fi
 fi
 
 # Server password (Doesn't work)
 #if [ -n "${PASSWORD}" ]; then
 #  ARGS+=("-password" "${PASSWORD}")
 #fi
-
-# You can choose a different servername by using this option when starting the server.
-if [ -n "${SERVERNAME}" ]; then
-  ARGS+=("-servername" "${SERVERNAME}")
-else
-  # If not servername is set, use the default name in the next step
-  SERVERNAME="servertest"
-fi
 
 # If preset is set, then the config file is generated when it doesn't exists or SERVERPRESETREPLACE is set to True.
 if [ -n "${SERVERPRESET}" ]; then
@@ -159,7 +285,7 @@ if [ -n "${SERVERPRESET}" ]; then
     echo "*** ERROR: the preset ${SERVERPRESET} doesn't exists. Please fix the configuration before start the server ***"
     exit 1
   # If SandboxVars files doesn't exists or replace is true, copy the file
-  elif [ ! -f "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua" ] || [ "${SERVERPRESETREPLACE,,}" == "true" ]; then
+  elif [ ! -f "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua" ] || is_true "${SERVERPRESETREPLACE}"; then
     echo "*** INFO: New server will be created using the preset ${SERVERPRESET} ***"
     echo "*** Copying preset file from \"${STEAMAPPDIR}/media/lua/shared/Sandbox/${SERVERPRESET}.lua\" to \"${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua\" ***"
     mkdir -p "${HOMEDIR}/Zomboid/Server/"
@@ -237,9 +363,9 @@ if [ -n "${RCONPASSWORD}" ]; then
 fi
 
 # Shows the server on the in-game browser.
-if [ "${PUBLIC}" == "1" ] || [ "${PUBLIC,,}" == "true" ]; then
+if is_true "${PUBLIC}"; then
   set_ini_option "Public" "true"
-elif [ "${PUBLIC}" == "0" ] || [ "${PUBLIC,,}" == "false" ]; then
+elif is_false "${PUBLIC}"; then
   set_ini_option "Public" "false"
 fi
 
@@ -254,7 +380,7 @@ if [ -n "${UDPPORT}" ]; then
   set_ini_option "UDPPort" "${UDPPORT}"
 fi
 
-if [ "${SELF_MANAGED_MODS}" == "1" ] || [ "${SELF_MANAGED_MODS,,}" == "true" ]; then
+if is_true "${SELF_MANAGED_MODS}"; then
   echo "*** INFO: SELF_MANAGED_MODS is set; leaving Mods and WorkshopItems untouched ***"
 else
   if [ -n "${MOD_IDS}" ]; then
@@ -274,88 +400,128 @@ else
   fi
 fi
 
-# Fixes EOL in script file for good measure
-sed -i 's/\r$//' /server/scripts/search_folder.sh
 # Check 'search_folder.sh' script for details
 WORKSHOP_CONTENT_DIR="${STEAMAPPDIR}/steamapps/workshop/content/108600"
 MAPS_FILE="${HOMEDIR}/maps.txt"
 SPAWNREGIONS_FILE="${HOMEDIR}/Zomboid/Server/${SERVERNAME}_spawnregions.lua"
+# The maps this script added to Map= on the previous start, one per line. It is what lets a
+# map leave Map= again once its mod is removed, without touching the entries added by hand.
+AUTOMAPS_FILE="${HOMEDIR}/Zomboid/Server/${SERVERNAME}_automaps.txt"
 
-if [ -d "${WORKSHOP_CONTENT_DIR}" ]; then
+# Only the workshop items the server actually uses are scanned. They are read back from the
+# INI so that SELF_MANAGED_MODS setups, whose list is not in WORKSHOP_IDS, work the same way.
+workshop_items=""
+if grep -q "^WorkshopItems=" "${SERVERINI}"; then
+  workshop_items="$(grep -m1 "^WorkshopItems=" "${SERVERINI}" | cut -d "=" -f2-)"
+fi
+IFS=";" read -ra workshop_item_ids <<< "${workshop_items}"
 
-  # Run the script as a child process instead of sourcing it: it ends with `exit 1` when
-  # the folder is not a directory, and while sourced that exit tears down this entrypoint
-  # (and with it the container) before the server is ever started.
-  # The script only ever appends to the file, so drop any leftover from a previous run.
-  map_list=""
+# Run the script as a child process instead of sourcing it, so an `exit` in it cannot tear
+# down this entrypoint. It always runs, even with no workshop items, because it is also what
+# removes the links of maps whose mod is gone.
+# The script only ever appends to the file, so drop any leftover from a previous run.
+map_list=""
+rm -f "${MAPS_FILE}"
+run_interruptible bash /server/scripts/search_folder.sh "${WORKSHOP_CONTENT_DIR}" "${workshop_item_ids[@]}"
+
+# The file is only written when at least one of the scanned mods ships maps.
+if [ -f "${MAPS_FILE}" ]; then
+  map_list=$(<"${MAPS_FILE}")
   rm -f "${MAPS_FILE}"
-  bash /server/scripts/search_folder.sh "${WORKSHOP_CONTENT_DIR}"
+fi
 
-  # The file is only written when at least one of the installed mods ships maps, which is
-  # not the case for most mod sets. Reading it unconditionally printed two errors
-  # ("No such file or directory") on every single start.
-  if [ -f "${MAPS_FILE}" ]; then
-    map_list=$(<"${MAPS_FILE}")
-    rm -f "${MAPS_FILE}"
+previous_auto_maps=""
+if [ -f "${AUTOMAPS_FILE}" ]; then
+  previous_auto_maps=$(<"${AUTOMAPS_FILE}")
+fi
+
+if [ -n "${map_list}" ] || [ -n "${previous_auto_maps}" ]; then
+  [ -n "${map_list}" ] && echo "*** INFO: Found maps including ${map_list} ***"
+  # set_ini_option appends the Map= line when a brand new INI does not have it yet.
+  # Merge the detected maps into the Map= line instead of rebuilding it from the scan.
+  # Rebuilding threw away every manual edit on each start: a map folder shipped by two
+  # mod folders (a map plus its patch mod, or a B41 and a B42 copy inside one workshop
+  # item) landed in the line twice, e.g. "Map=AZSpawn;AZSpawn;Muldraugh, KY"; map folders
+  # the scan cannot see (a mod that is not laid out as mods/<mod>/media/maps) were
+  # dropped; and the load order the admin chose was replaced by the order the folders
+  # happen to be read in.
+  BASE_MAP="Muldraugh, KY"
+  current_maps=""
+  if grep -q "^Map=" "${SERVERINI}"; then
+    current_maps="$(grep -m1 "^Map=" "${SERVERINI}" | cut -d "=" -f2-)"
+  fi
+
+  IFS=";" read -ra found_entries <<< "${map_list}"
+  mapfile -t previous_auto_entries <<< "${previous_auto_maps}"
+
+  # True when the first argument is one of the following ones.
+  in_list() {
+    local needle="$1" item
+    shift
+    for item in "$@"; do
+      [ "${item}" == "${needle}" ] && return 0
+    done
+    return 1
+  }
+
+  merged_maps=""
+  add_map() {
+    [ -z "${1}" ] && return
+    [ "${1}" == "${BASE_MAP}" ] && return
+    case ";${merged_maps}" in *";${1};"*) return;; esac
+    merged_maps+="${1};"
+  }
+
+  # What the INI already lists keeps its place, except the maps this script added before
+  # whose mod no longer provides them. Anything newly found is appended after it, and the
+  # base map stays last where the game expects it.
+  IFS=";" read -ra current_entries <<< "${current_maps}"
+  unknown_entries=""
+  for entry in "${current_entries[@]}"; do
+    if in_list "${entry}" "${previous_auto_entries[@]}" && ! in_list "${entry}" "${found_entries[@]}"; then
+      echo "*** INFO: Removing map ${entry} from Map=, the mod that provided it is no longer used ***"
+      continue
+    fi
+    if [ -n "${entry}" ] && [ "${entry}" != "${BASE_MAP}" ] && ! in_list "${entry}" "${found_entries[@]}"; then
+      unknown_entries+="${entry};"
+    fi
+    add_map "${entry}"
+  done
+  for entry in "${found_entries[@]}"; do
+    add_map "${entry}"
+  done
+
+  set_ini_option "Map" "${merged_maps}${BASE_MAP}"
+
+  # Tracking starts with this version of the script, so on the first start with it nothing
+  # is known about the entries already in Map=. List the ones no used mod provides: they
+  # were added by hand, belong to a game map, or are left over from a removed mod.
+  if [ ! -f "${AUTOMAPS_FILE}" ] && [ -n "${unknown_entries}" ]; then
+    echo "*** INFO: These Map= entries are not provided by any workshop item in use: ${unknown_entries} If any of them is left over from a removed mod, remove it from Map= by hand once. From now on, maps of removed mods are removed automatically ***"
   fi
 
   if [ -n "${map_list}" ]; then
-    echo "*** INFO: Added maps including ${map_list} ***"
-    # A `sed` substitution can only rewrite an already existing Map= line. On a brand new
-    # server the INI is still empty at this point, so the maps were silently dropped and
-    # only showed up after an extra restart. set_ini_option appends it when missing.
-    # Merge the detected maps into the Map= line instead of rebuilding it from the scan.
-    # Rebuilding threw away every manual edit on each start: a map folder shipped by two
-    # mod folders (a map plus its patch mod, or a B41 and a B42 copy inside one workshop
-    # item) landed in the line twice, e.g. "Map=AZSpawn;AZSpawn;Muldraugh, KY"; map folders
-    # the scan cannot see (a mod that is not laid out as mods/<mod>/media/maps) were
-    # dropped; and the load order the admin chose was replaced by the order the folders
-    # happen to be read in.
-    BASE_MAP="Muldraugh, KY"
-    current_maps=""
-    if [ -f "${SERVERINI}" ] && grep -q "^Map=" "${SERVERINI}"; then
-      current_maps="$(grep -m1 "^Map=" "${SERVERINI}" | cut -d "=" -f2-)"
-    fi
+    printf '%s\n' "${found_entries[@]}" > "${AUTOMAPS_FILE}"
+  else
+    rm -f "${AUTOMAPS_FILE}"
+  fi
 
-    merged_maps=""
-    add_map() {
-      [ -z "${1}" ] && return
-      [ "${1}" == "${BASE_MAP}" ] && return
-      case ";${merged_maps}" in *";${1};"*) return;; esac
-      merged_maps+="${1};"
-    }
-
-    # What the INI already lists keeps its place, anything newly found is appended after
-    # it, and the base map stays last where the game expects it.
-    IFS=";" read -ra current_entries <<< "${current_maps}"
-    for entry in "${current_entries[@]}"; do
-      add_map "${entry}"
-    done
-    IFS=";" read -ra found_entries <<< "${map_list}"
-    for entry in "${found_entries[@]}"; do
-      add_map "${entry}"
-    done
-
-    set_ini_option "Map" "${merged_maps}${BASE_MAP}"
-
-    # Checks which added maps have spawnpoints.lua files and adds them to the spawnregions file if they aren't already added
-    # The server writes the spawnregions file itself on its first run, so it may not be
-    # there yet. Editing it unconditionally failed with an error on every new server.
-    if [ -f "${SPAWNREGIONS_FILE}" ]; then
-      IFS=";" read -ra strings <<< "$map_list"
-      for string in "${strings[@]}"; do
-          if ! grep -qF "\"$string\"" "${SPAWNREGIONS_FILE}"; then
-            if [ -e "${STEAMAPPDIR}/media/maps/$string/spawnpoints.lua" ]; then
-              result="{ name = \"$string\", file = \"media/maps/$string/spawnpoints.lua\" },"
-              sed -i "/function SpawnRegions()/,/return {/ {    /return {/ a\
-              \\\t\t$result
-              }" "${SPAWNREGIONS_FILE}"
-            fi
+  # Checks which added maps have spawnpoints.lua files and adds them to the spawnregions file if they aren't already added
+  # The server writes the spawnregions file itself on its first run, so it may not be
+  # there yet. Editing it unconditionally failed with an error on every new server.
+  if [ -n "${map_list}" ] && [ -f "${SPAWNREGIONS_FILE}" ]; then
+    for string in "${found_entries[@]}"; do
+        if ! grep -qF "\"$string\"" "${SPAWNREGIONS_FILE}"; then
+          if [ -e "${STEAMAPPDIR}/media/maps/$string/spawnpoints.lua" ]; then
+            result="{ name = \"$string\", file = \"media/maps/$string/spawnpoints.lua\" },"
+            sed -i "/function SpawnRegions()/,/return {/ {    /return {/ a\
+            \\\t\t$result
+            }" "${SPAWNREGIONS_FILE}"
           fi
-      done
-    else
-      echo "*** INFO: The spawn regions file does not exist yet, the spawn points of the new maps will be added on the next start ***"
-    fi
+        fi
+    done
+  elif [ -n "${map_list}" ]; then
+    echo "*** INFO: The spawn regions file does not exist yet, the spawn points of the new maps will be added on the next start ***"
   fi
 fi
 
@@ -371,7 +537,7 @@ fi
 export LD_LIBRARY_PATH="${STEAMAPPDIR}/jre64/lib:${LD_LIBRARY_PATH}"
 
 ## Fix the permissions in the data and workshop folders
-chown -R "${USER}:${USER}" "${STEAMAPPDIR}/steamapps/workshop" "${HOMEDIR}/Zomboid"
+run_interruptible fix_ownership "${STEAMAPPDIR}/steamapps/workshop" "${HOMEDIR}/Zomboid"
 # When binding a host folder with Docker to the container, the resulting folder has these permissions "d---" (i.e. NO `rwx`) 
 # which will cause runtime issues after launching the server.
 # Fix it the adding back `rwx` permissions for the file owner (steam user)

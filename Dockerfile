@@ -53,15 +53,15 @@ RUN set -x \
        if [ "${attempt}" = "3" ]; then exit 1; fi; \
        echo "steamcmd failed (attempt ${attempt}), retrying in 10s..."; \
        sleep 10; \
-     done
+     done \
+  # Drop what the download leaves behind and the server never reads: SteamCMD logs and the
+  # staging folders. The app info cache is kept, a runtime FORCEUPDATE relies on it.
+  && rm -rf "${STEAMAPPDIR}/steamapps/downloading" "${STEAMAPPDIR}/steamapps/temp" \
+     "${STEAMCMDDIR}/logs" "${HOMEDIR}/Steam/logs"
 
-# Copy the entry point file
-COPY --chown=${USER}:${USER} scripts/entry.sh /server/scripts/entry.sh
-RUN chmod 550 /server/scripts/entry.sh
-
-# Copy searchfolder file
-COPY --chown=${USER}:${USER} scripts/search_folder.sh /server/scripts/search_folder.sh
-RUN chmod 550 /server/scripts/search_folder.sh
+# Copy the entry point and the map search scripts. Their line endings are kept as LF by
+# .gitattributes, so they no longer need converting at runtime.
+COPY --chown=${USER}:${USER} --chmod=550 scripts/entry.sh scripts/search_folder.sh /server/scripts/
 
 # Create required folders to keep their permissions on mount
 RUN mkdir -p "${HOMEDIR}/Zomboid"
