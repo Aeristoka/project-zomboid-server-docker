@@ -15,11 +15,14 @@
 #    already published. Never overwritten either.
 #  - latest and latest-release, which move to the newest image.
 # The unstable image gets the same with "unstable", and latest-unstable, while Steam has a
-# public unstable branch that differs from the stable one.
+# public beta branch (see STEAM_BETA_BRANCHES) that differs from the stable one.
 
 DOCKER_IMAGE="danixu86/project-zomboid-dedicated-server"
 STEAMAPPID=380870
-STEAM_UNSTABLE_BRANCH="unstable"
+# The Steam beta branches the unstable image can follow. The developers have used both
+# names: "unstable" for the Build 42 beta, "pre-release" since. Whichever public one exists
+# is used; when several do, the one with the newest build (build IDs only grow).
+STEAM_BETA_BRANCHES="pre-release unstable"
 STEAMCMD_IMAGE="cm2network/steamcmd:root"
 BUILD_UNSTABLE_VERSIONS=true
 # Build even when nothing new was detected. The result is published as a new revision of
@@ -152,13 +155,20 @@ branch_buildid() {
 
 STEAM_PUBLIC_BUILD=""
 STEAM_UNSTABLE_BUILD=""
+STEAM_UNSTABLE_BRANCH=""
 if STEAM_INFO=$(steam_app_info); then
   STEAM_PUBLIC_BUILD=$(echo "${STEAM_INFO}" | branch_buildid public)
-  STEAM_UNSTABLE_BUILD=$(echo "${STEAM_INFO}" | branch_buildid "${STEAM_UNSTABLE_BRANCH}")
+  for beta_branch in ${STEAM_BETA_BRANCHES}; do
+    beta_build=$(echo "${STEAM_INFO}" | branch_buildid "${beta_branch}")
+    if [ -n "${beta_build}" ] && { [ -z "${STEAM_UNSTABLE_BUILD}" ] || [ "${beta_build}" -gt "${STEAM_UNSTABLE_BUILD}" ]; }; then
+      STEAM_UNSTABLE_BUILD="${beta_build}"
+      STEAM_UNSTABLE_BRANCH="${beta_branch}"
+    fi
+  done
 fi
 echo -e "\n\nSteam builds:"
 echo -e "\tRELEASE (public): ${STEAM_PUBLIC_BUILD:-unknown}"
-echo -e "\tUNSTABLE (${STEAM_UNSTABLE_BRANCH}): ${STEAM_UNSTABLE_BUILD:-none}"
+echo -e "\tUNSTABLE (${STEAM_UNSTABLE_BRANCH:-no beta branch}): ${STEAM_UNSTABLE_BUILD:-none}"
 
 ##################################
 ##                              ##
@@ -271,16 +281,16 @@ if [ "${BUILD_UNSTABLE_VERSIONS}" == true ]; then
   # branch fails with "ERROR! Failed to set beta", and a branch that holds the very same
   # build as the stable one is not worth a second image.
   if [ -z "${STEAM_UNSTABLE_BUILD}" ]; then
-    echo "Steam has no public ${STEAM_UNSTABLE_BRANCH} branch right now (or it could not be read), skipping the unstable image."
+    echo "Steam has no public beta branch (${STEAM_BETA_BRANCHES}) right now, or it could not be read. Skipping the unstable image."
   elif [ "${STEAM_UNSTABLE_BUILD}" == "${STEAM_PUBLIC_BUILD}" ]; then
     echo "The ${STEAM_UNSTABLE_BRANCH} branch holds the same build as the stable one (${STEAM_PUBLIC_BUILD}), skipping the unstable image."
   else
     REASON=$(build_reason unstable "${UNSTABLE_OUTDATED}" "${STEAM_UNSTABLE_BUILD}")
     if [ -n "${REASON}" ]; then
-      echo -e "Building the unstable image: ${REASON}.\n"
+      echo -e "Building the unstable image from the ${STEAM_UNSTABLE_BRANCH} branch: ${REASON}.\n"
       publish_image unstable "${STEAM_UNSTABLE_BRANCH}"
     else
-      echo "Steam build ${STEAM_UNSTABLE_BUILD} of the unstable branch is already published."
+      echo "Steam build ${STEAM_UNSTABLE_BUILD} of the ${STEAM_UNSTABLE_BRANCH} branch is already published."
     fi
   fi
   echo "****************************************************************************"

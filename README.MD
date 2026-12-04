@@ -6,7 +6,7 @@ The ready to use image is available here:
 
 https://hub.docker.com/r/danixu86/project-zomboid-dedicated-server
 
-> **Note:** Build 42 is now the stable build, so the default image already runs it. The `unstable` branch this note used to point at no longer exists on Steam: setting `STEAMAPPBRANCH` to it today fails the build with `ERROR! Failed to set beta 'unstable'`. See [SteamDB](https://steamdb.info/app/108600/depots/) for the branches that currently exist.
+> **Note:** Build 42 is now the stable build, so the default image already runs it. The beta branch is now called `pre-release` (build with `STEAMAPPBRANCH=pre-release` to try it). The `unstable` branch this note used to point at no longer exists on Steam: setting `STEAMAPPBRANCH` to it today fails the build with `ERROR! Failed to set beta 'unstable'`. See [SteamDB](https://steamdb.info/app/380870/depots/) for the branches that currently exist.
 
 **WARNING:** Running the image on Windows using WSL2 in Docker Desktop will make the server startup times significantly slower. This is fine unless you are running alot of mods in which case server startup times may vary from 15 - 40 minutes. The best way to solve this problem is to run your container on a Linux based system or in a Linux VM.
 
@@ -189,7 +189,7 @@ In the scripts folders there are three scripts:
 
 * entry.sh: The script used in the image to start the server
 * search_folder.sh: Script to search through mod folders for any maps
-* get_updates.sh: builds and publishes the stable image, and the unstable one while Steam has an open `unstable` beta, whenever there is something new to publish. It needs Docker, and pushing needs Docker Hub permissions for the image.
+* get_updates.sh: builds and publishes the stable image, and the unstable one while Steam has an open beta (the `pre-release` branch, or `unstable` as it was called before), whenever there is something new to publish. It needs Docker, and pushing needs Docker Hub permissions for the image.
 
 The scheduled workflow asks Steam (through SteamCMD) for the current build ID of each branch, and builds whenever a build is not published yet. That includes hotfixes that keep the version number. It also rebuilds the image whenever the Dockerfile or the scripts copied into it changed after the published image was built, so a merged fix reaches Docker Hub within six hours without any manual step. To publish right away instead of waiting, run the `Docker Image CI` workflow manually with the `force_build` option ticked, or run the script by hand with `FORCE_BUILD=true ./scripts/get_updates.sh`. If Steam cannot be reached, the workflow fails rather than silently never building again.
 
