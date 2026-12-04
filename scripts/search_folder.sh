@@ -70,6 +70,11 @@ search_item() {
                 elif [ -L "$target" ]; then
                     # Two mods ship a folder with the same name: the first one listed wins.
                     echo "Map $dir_name is already provided by another mod, keeping that one"
+                else
+                    # Mods that add spawn points or patches to a game map ship a folder with
+                    # the game map's name. The game's own folder is never replaced; the name
+                    # still goes to Map= below, as the mod expects.
+                    echo "Map $dir_name has the same name as a game map, not linked (the game's own folder is used)"
                 fi
                 # Adds map names to a semicolon separated list for entry.sh
                 map_list+="$dir_name;"

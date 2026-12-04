@@ -380,12 +380,35 @@ if [ -n "${UDPPORT}" ]; then
   set_ini_option "UDPPort" "${UDPPORT}"
 fi
 
+# Prints the first of the given variable names that is set to a non empty value. Used to
+# spot a list stored under a wrong name (MODS= instead of MOD_IDS=): the right variable is
+# then empty, and clearing the INI entry would silently disable every mod.
+first_set_variable() {
+  local name
+  for name in "$@"; do
+    if [ -n "${!name}" ]; then
+      echo "${name}"
+      return 0
+    fi
+  done
+  return 1
+}
+
 if is_true "${SELF_MANAGED_MODS}"; then
   echo "*** INFO: SELF_MANAGED_MODS is set; leaving Mods and WorkshopItems untouched ***"
 else
   if [ -n "${MOD_IDS}" ]; then
+    # The README used to ask for two backslashes before every mod ID. The value is written
+    # to the INI as it is now, so that would give "\\mod" where Build 42 expects "\mod".
+    # No mod ID contains a double backslash, so fold them back into one.
+    if [[ "${MOD_IDS}" == *'\\'* ]]; then
+      MOD_IDS="${MOD_IDS//\\\\/\\}"
+      echo "*** INFO: MOD_IDS has double backslashes, written with single ones instead. Use a single backslash before each mod ID (\\mod1;\\mod2) ***"
+    fi
     echo "*** INFO: Found Mods including ${MOD_IDS} ***"
     set_ini_option "Mods" "${MOD_IDS}"
+  elif misnamed=$(first_set_variable MODS MOD_ID MODIDS MODSIDS MOD_LIST Mods); then
+    echo "*** WARNING: MOD_IDS is empty but ${misnamed} is set. The mod list must be in MOD_IDS: rename ${misnamed} to MOD_IDS. Leaving the Mods entry of the INI file untouched until then ***"
   else
     echo "*** INFO: Mod IDs is empty, clearing configuration ***"
     set_ini_option "Mods" ""
@@ -394,6 +417,8 @@ else
   if [ -n "${WORKSHOP_IDS}" ]; then
     echo "*** INFO: Found Workshop IDs including ${WORKSHOP_IDS} ***"
     set_ini_option "WorkshopItems" "${WORKSHOP_IDS}"
+  elif misnamed=$(first_set_variable WORKSHOP_ID WORKSHOPIDS WORKSHOP_ITEMS WORKSHOPITEMS WorkshopItems); then
+    echo "*** WARNING: WORKSHOP_IDS is empty but ${misnamed} is set. The workshop item list must be in WORKSHOP_IDS: rename ${misnamed} to WORKSHOP_IDS. Leaving the WorkshopItems entry of the INI file untouched until then ***"
   else
     echo "*** INFO: Workshop IDs is empty, clearing configuration ***"
     set_ini_option "WorkshopItems" ""
