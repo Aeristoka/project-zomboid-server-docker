@@ -1,98 +1,47 @@
 #!/bin/bash
-
-########################333333##################
-##                                            ##
-## This script has not been tested yet.       ##
-## Waiting for a new server version to do it. ##
-##                                            ##
-########################333333##################
+#
+# Builds and publishes the images whenever there is something new to publish:
+#  - Steam has a build of the server that has not been published yet. Steam's build ID is
+#    what decides, so hotfixes that keep the version number are picked up too, and there is
+#    no forum or website to scrape.
+#  - The Dockerfile or the scripts copied into the image changed after the published image
+#    was built.
+#  - FORCE_BUILD=true.
+#
+# Every published image gets these tags:
+#  - <version>-release, or <version>-release-<n> when that version is already published, so
+#    a pinned version tag never changes. The version is read from the built image itself.
+#  - build-<steam build id>-release, the marker that tells later runs this Steam build is
+#    already published. Never overwritten either.
+#  - latest and latest-release, which move to the newest image.
+# The unstable image gets the same with "unstable", and latest-unstable, while Steam has a
+# public unstable branch that differs from the stable one.
 
 DOCKER_IMAGE="danixu86/project-zomboid-dedicated-server"
-PZ_URL_WEB="https://projectzomboid.com/blog/"
-PZ_URL_FORUM="https://theindiestone.com/forums/forum/35-pz-updates/"
+STEAMAPPID=380870
+STEAM_UNSTABLE_BRANCH="unstable"
+STEAMCMD_IMAGE="cm2network/steamcmd:root"
 BUILD_UNSTABLE_VERSIONS=true
-# Build even when the detected server version is not newer than the published image. The
-# image is only rebuilt when Project Zomboid itself gets a new version, so a change to the
-# Dockerfile or to the scripts never reaches Docker Hub on its own. The result is published
-# as a new revision of the current version, never on top of the existing tag.
+# Build even when nothing new was detected. The result is published as a new revision of
+# the current version, never on top of an existing version tag.
 FORCE_BUILD="${FORCE_BUILD:-false}"
 
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
-cd "${SCRIPT_DIR}/../"
-
-###########################################
-##
-## Function to compare two version numbers
-##
-## Return:
-##   1: First version is higher
-##  -1: Second version is higher
-##   0: Both versions are equal
-##
-function versionCompare(){
-  # Anything that is not a version number (a scrape that picked up stray text) cannot be
-  # compared: say so instead of failing with "integer expression expected" and going on.
-  # An empty value is still accepted, and ranks below any version.
-  local v
-  for v in "$1" "$2"; do
-    if [ -n "${v}" ] && ! isVersion "${v}"; then
-      echo "error"
-      return 0
-    fi
-  done
-
-  local A_LENGTH B_LENGTH A B REVERSE CURRENT A_NUM B_NUM
-  A_LENGTH=$(echo -n "$1" | sed 's/[^.]*//g' | wc -m)
-  B_LENGTH=$(echo -n "$2" | sed 's/[^.]*//g' | wc -m)
-
-  REVERSE=0
-  if [ "${B_LENGTH}" -gt "${A_LENGTH}" ]; then
-    A=$2
-    B=$1
-    REVERSE=1
-  else
-    A=$1
-    B=$2
-  fi
-
-  CURRENT=1
-  A_NUM=$(echo -n "$A" | cut -d "." -f"${CURRENT}")
-
-  while [ "${A_NUM}" != "" ]; do
-    B_NUM=$(echo -n "$B" | cut -d "." -f"${CURRENT}")
-
-    if [ "$B_NUM" == "" ] || [ "$((10#$A_NUM))" -gt "$((10#$B_NUM))" ]; then
-      if [ "$REVERSE" == 1 ]; then echo -1; else echo 1; fi
-      return 0;
-    elif [ "$((10#$B_NUM))" -gt "$((10#$A_NUM))" ]; then
-      if [ "$REVERSE" == 1 ]; then echo 1; else echo -1; fi
-      return 0;
-    fi
-
-    CURRENT=$((CURRENT + 1))
-    A_NUM=$(echo -n "$A" | cut -d "." -f"${CURRENT}")
-  done
-  echo 0
-}
+cd "${SCRIPT_DIR}/../" || exit 1
 
 # True when the argument is a version number such as 42, 42.13 or 42.13.1.
-function isVersion(){
+isVersion() {
   [[ "$1" =~ ^[0-9]+(\.[0-9]+)*$ ]]
 }
 
-# Prints the argument when it is a version number. Otherwise warns on stderr, naming the
-# source, and prints nothing, which every comparison below treats as "no version found".
-function sanitizeVersion(){
-  if [ -z "$1" ] || isVersion "$1"; then
-    echo "$1"
-  else
-    echo "*** WARNING: ignoring '$1' from $2, it is not a version number ***" >&2
-  fi
+# True when the given tag is published.
+tagExists() {
+  echo "${LATEST_IMAGES}" | grep -qx "\"$1\""
 }
 
 ##########################################
 ##                                      ##
-## Checking the latest built version    ##
+## Checking the published images        ##
 ##                                      ##
 ##########################################
 # Docker Hub caps page_size at 100, so follow the "next" link until there are no more pages.
@@ -111,32 +60,25 @@ while [ -n "${TAGS_URL}" ] && [ "${TAGS_PAGES}" -lt 50 ]; do
   TAGS_URL=$(echo "${TAGS_PAGE}" | jq -r '.next // empty')
   TAGS_PAGES=$((TAGS_PAGES + 1))
 done
-LATEST_IMAGES=$(echo "${LATEST_IMAGES}" | grep -iv "latest" | sort -V)
-# Get the latest stable version
-LATEST_IMAGE_STABLE_VERSION=`echo "${LATEST_IMAGES}" | grep -i "release" | tail -n1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+" | sed 's/"//g'`
-# Get the latest unstable version.
-LATEST_IMAGE_UNSTABLE_VERSION=`echo "${LATEST_IMAGES}" | grep -i "unstable" | tail -n1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+" | sed 's/"//g'`
-LATEST_IMAGE_STABLE_VERSION=$(sanitizeVersion "${LATEST_IMAGE_STABLE_VERSION}" "the Docker Hub tags (stable)")
-LATEST_IMAGE_UNSTABLE_VERSION=$(sanitizeVersion "${LATEST_IMAGE_UNSTABLE_VERSION}" "the Docker Hub tags (unstable)")
+LATEST_IMAGES=$(echo "${LATEST_IMAGES}" | grep -v '^$' | sort -V)
 # An empty answer (registry outage, rate limit) must stop the run: with no tags known the
 # script would think nothing is published and push over the existing version tag.
 if [ -z "${LATEST_IMAGES}" ]; then
   echo "*** ERROR: could not read the tag list of ${DOCKER_IMAGE} from Docker Hub, aborting ***"
   exit 1
 fi
-echo "Latest docker images version:"
-echo -e "\tRELEASE: ${LATEST_IMAGE_STABLE_VERSION}"
-echo -e "\tUNSTABLE: ${LATEST_IMAGE_UNSTABLE_VERSION}"
+echo "Published images:"
+echo -e "\tRELEASE: $(echo "${LATEST_IMAGES}" | grep -E '^"[0-9.]+-release(-[0-9]+)?"$' | tail -n1)"
+echo -e "\tUNSTABLE: $(echo "${LATEST_IMAGES}" | grep -E '^"[0-9.]+-unstable(-[0-9]+)?"$' | tail -n1)"
 
 ##########################################
 ##                                      ##
 ## Checking if the images are outdated  ##
 ##                                      ##
 ##########################################
-# The images are only rebuilt for a new server version, so a change to what goes into them
-# (the Dockerfile or the scripts it copies) was never published on its own and had to be
-# pushed out by hand with FORCE_BUILD. Compare the last change to those files with the date
-# of the published tag instead, and rebuild whenever the code is newer than the image.
+# A change to what goes into the images (the Dockerfile or the scripts it copies) has to
+# reach Docker Hub without waiting for a new server build. Compare the last change to those
+# files with the date of the published tag, and rebuild whenever the code is newer.
 #
 # --first-parent dates a merged pull request by when it landed on the branch, not by when
 # its commits were written, which can be days earlier than the image it has to beat.
@@ -169,63 +111,54 @@ echo -e "\tUNSTABLE image outdated: ${UNSTABLE_OUTDATED}"
 
 ##########################################
 ##                                      ##
-## Checking the latest version in Forum ##
+## Checking the builds on Steam         ##
 ##                                      ##
 ##########################################
-# Texts to search on the forum
-STABLE_TITLES="STABLE"
-UNSTABLE_TITLES="BETA|HOTFIX|UNSTABLE"
-# Forum data
-FORUM_DATA=`curl -s "${PZ_URL_FORUM}"`
-# Get the latest stable versions to filter it later
-LATEST_FORUM_STABLE_VERSIONS=$(echo "${FORUM_DATA}" | \
-grep -oPi "[0-9]{2,3}\.[0-9]{1,2}(\.[0-9]{1,2})? ($STABLE_TITLES)" | \
-grep -oE "[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+" | sort | uniq)
-# Get the latest unstable versions to filter it later
-LATEST_FORUM_UNSTABLE_VERSIONS=$(echo "${FORUM_DATA}" | \
-grep -oPi "[0-9]{2,3}\.[0-9]{1,2}(\.[0-9]{1,2})? ($UNSTABLE_TITLES)" | \
-grep -oE "[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+" | sort | uniq)
+# Prints the app info of the server as SteamCMD reports it. SteamCMD sometimes answers
+# without the depot data on the first try, so it is asked a few times.
+steam_app_info() {
+  local attempt info
+  for attempt in 1 2 3; do
+    info=$(docker run --rm --entrypoint bash "${STEAMCMD_IMAGE}" -c \
+      "\"\${STEAMCMDDIR}/steamcmd.sh\" +login anonymous +app_info_update 1 +app_info_print ${STEAMAPPID} +quit" 2>/dev/null)
+    if echo "${info}" | grep -q '"branches"'; then
+      echo "${info}"
+      return 0
+    fi
+    echo "SteamCMD returned no branch data (attempt ${attempt}), retrying in 10s..." >&2
+    sleep 10
+  done
+  return 1
+}
 
-# Sometimes a pinned post hiddens the latest version, so all versions will be checked
-LATEST_FORUM_STABLE_VERSION=0.0.0
-for version in $LATEST_FORUM_STABLE_VERSIONS; do
-  COMPARE_VERSION=$(versionCompare "${LATEST_FORUM_STABLE_VERSION}" "${version}")
-  if [ "${COMPARE_VERSION}" == -1 ]; then
-    LATEST_FORUM_STABLE_VERSION=$version
-  fi
-done
-LATEST_FORUM_UNSTABLE_VERSION=0.0.0
-for version in $LATEST_FORUM_UNSTABLE_VERSIONS; do
-  COMPARE_VERSION=$(versionCompare "${LATEST_FORUM_UNSTABLE_VERSION}" "${version}")
-  if [ "${COMPARE_VERSION}" == -1 ]; then
-    LATEST_FORUM_UNSTABLE_VERSION=$version
-  fi
-done
+# Prints the build ID of a Steam branch from the app info on stdin. Prints nothing when the
+# branch does not exist or needs a password (a private beta).
+branch_buildid() {
+  awk -v want="\"$1\"" '
+    !inb && $1 == "\"branches\"" { inb = 1; depth = 0; next }
+    !inb { next }
+    $1 == "{" { depth++; next }
+    $1 == "}" {
+      if (depth == 2 && cur == want) { if (!pwd && id != "") print id; exit }
+      depth--
+      if (depth <= 0) exit
+      next
+    }
+    depth == 1 { cur = $1; id = ""; pwd = 0; next }
+    depth == 2 && cur == want && $1 == "\"buildid\"" { id = $2; gsub(/"/, "", id) }
+    depth == 2 && cur == want && $1 == "\"pwdrequired\"" { v = $2; gsub(/"/, "", v); if (v == "1") pwd = 1 }
+  '
+}
 
-echo -e "\n\nLatest forum versions:"
-echo -e "\tRELEASE: ${LATEST_FORUM_STABLE_VERSION}"
-echo -e "\tUNSTABLE: ${LATEST_FORUM_UNSTABLE_VERSION}"
-
-################################################
-##                                            ##
-## Checking the latest version in the webpage ##
-##                                            ##
-################################################
-# Texts to search on the webpage
-STABLE_TEXT="Stable Build"
-UNSTABLE_TEXT="IWBUMS Beta"
-
-# Extract the versions from the website (sometimes it is outdated, that is why I check first the forum)
-WEBPAGE_DATA=`curl "${PZ_URL_WEB}" 2>/dev/null`
-LATEST_WEBPAGE_STABLE_VERSION=`echo "${WEBPAGE_DATA}" | grep -i "${STABLE_TEXT}" | head -n1 | cut -d ":" -f2 | awk '{print $1}'`
-LATEST_WEBPAGE_UNSTABLE_VERSION=`echo "${WEBPAGE_DATA}" | grep -i "${UNSTABLE_TEXT}" | head -n1 | cut -d ":" -f2 | awk '{print $1}'`
-LATEST_WEBPAGE_STABLE_VERSION=$(sanitizeVersion "${LATEST_WEBPAGE_STABLE_VERSION}" "the website (stable)")
-LATEST_WEBPAGE_UNSTABLE_VERSION=$(sanitizeVersion "${LATEST_WEBPAGE_UNSTABLE_VERSION}" "the website (unstable)")
-
-echo -e "\n\nLatest website versions:"
-echo -e "\tRELEASE: ${LATEST_WEBPAGE_STABLE_VERSION}"
-echo -e "\tUNSTABLE: ${LATEST_WEBPAGE_UNSTABLE_VERSION}"
-
+STEAM_PUBLIC_BUILD=""
+STEAM_UNSTABLE_BUILD=""
+if STEAM_INFO=$(steam_app_info); then
+  STEAM_PUBLIC_BUILD=$(echo "${STEAM_INFO}" | branch_buildid public)
+  STEAM_UNSTABLE_BUILD=$(echo "${STEAM_INFO}" | branch_buildid "${STEAM_UNSTABLE_BRANCH}")
+fi
+echo -e "\n\nSteam builds:"
+echo -e "\tRELEASE (public): ${STEAM_PUBLIC_BUILD:-unknown}"
+echo -e "\tUNSTABLE (${STEAM_UNSTABLE_BRANCH}): ${STEAM_UNSTABLE_BUILD:-none}"
 
 ##################################
 ##                              ##
@@ -233,133 +166,139 @@ echo -e "\tUNSTABLE: ${LATEST_WEBPAGE_UNSTABLE_VERSION}"
 ##                              ##
 ##################################
 
-LATEST_STABLE_VERSION=""
-LATEST_STABLE_VERSION_COMPARE=$(versionCompare "${LATEST_FORUM_STABLE_VERSION}" "${LATEST_WEBPAGE_STABLE_VERSION}")
-if [ "${LATEST_STABLE_VERSION_COMPARE}" == -1 ]; then
-  LATEST_STABLE_VERSION=$LATEST_WEBPAGE_STABLE_VERSION
-else
-  LATEST_STABLE_VERSION=$LATEST_FORUM_STABLE_VERSION
-fi
+# Prints the version of the server in the given image. The server logs it within the first
+# second of starting, long before the world is loaded, so it is started on a throwaway data
+# folder and stopped as soon as the line shows up.
+image_version() {
+  local container version
+  container=$(docker run -d --user steam --entrypoint bash "$1" -c \
+    'cd "${STEAMAPPDIR}" && exec ./start-server.sh -nosteam -cachedir=/tmp/versioncheck -servername versioncheck -adminpassword versioncheck </dev/null') || return 1
+  version=$(timeout 300 docker logs -f "${container}" 2>&1 | grep -m1 -oE 'version=[0-9]+(\.[0-9]+)+' | cut -d "=" -f2)
+  docker rm -f "${container}" >/dev/null 2>&1
+  isVersion "${version}" && echo "${version}"
+}
 
-LATEST_UNSTABLE_VERSION=""
-LATEST_UNSTABLE_VERSION_COMPARE=$(versionCompare "${LATEST_FORUM_UNSTABLE_VERSION}" "${LATEST_WEBPAGE_UNSTABLE_VERSION}")
-if [ "${LATEST_UNSTABLE_VERSION_COMPARE}" == -1 ]; then
-  LATEST_UNSTABLE_VERSION=$LATEST_WEBPAGE_UNSTABLE_VERSION
-else
-  LATEST_UNSTABLE_VERSION=$LATEST_FORUM_UNSTABLE_VERSION
-fi
+# Prints the Steam build ID of the server in the given image, from its Steam manifest.
+image_buildid() {
+  docker run --rm --entrypoint cat "$1" "/home/steam/pz-dedicated/steamapps/appmanifest_${STEAMAPPID}.acf" 2>/dev/null |
+    awk '$1 == "\"buildid\"" { gsub(/"/, "", $2); print $2; exit }'
+}
 
-echo -e "\n\nDetected real latest versions (forum and website):"
-echo -e "\tRELEASE: ${LATEST_STABLE_VERSION}"
-echo -e "\tUNSTABLE: ${LATEST_UNSTABLE_VERSION}"
+# Builds one image and publishes it. Stops at the first failure instead of pushing tags that
+# were never built.
+#   $1: release or unstable
+#   $2: the Steam branch to install
+publish_image() {
+  local kind="$1" branch="$2"
+  local build_args=() moving_tags=() push_tags=()
+  local build_image version buildid version_tag revision tag
+
+  if [ "${kind}" == "release" ]; then
+    moving_tags=("latest" "latest-release")
+  else
+    moving_tags=("latest-unstable")
+    build_args=(--build-arg "STEAMAPPBRANCH=${branch}")
+  fi
+  build_image="${DOCKER_IMAGE}:${moving_tags[-1]}"
+
+  docker build --compress --no-cache "${build_args[@]}" -t "${build_image}" . || exit 1
+
+  # What is actually in the image, which can differ from what Steam reported a few minutes
+  # earlier if a new build came out in between.
+  buildid=$(image_buildid "${build_image}")
+  if ! [[ "${buildid}" =~ ^[0-9]+$ ]]; then
+    echo "*** ERROR: the built image has no Steam build ID, so the game was not installed correctly. Nothing was published ***"
+    exit 1
+  fi
+  version=$(image_version "${build_image}")
+  echo "The built image holds version ${version:-unknown}, Steam build ${buildid}"
+
+  # Never overwrite a version tag that is already published: whoever pinned 42.20.4-release
+  # has to keep getting the very same image. A rebuild of a published version (a hotfix
+  # that kept the version number, or a change to the Dockerfile or the scripts) goes out as
+  # the next revision of that version instead, and the moving tags follow it.
+  if [ -n "${version}" ]; then
+    version_tag="${version}-${kind}"
+    if tagExists "${version_tag}"; then
+      revision=2
+      while tagExists "${version}-${kind}-${revision}"; do
+        revision=$((revision + 1))
+      done
+      version_tag="${version}-${kind}-${revision}"
+      echo "Version ${version} is already published, publishing it as ${version_tag} to leave the existing tag untouched"
+    fi
+    push_tags+=("${version_tag}")
+  else
+    echo "*** WARNING: could not read the server version from the built image, publishing it without a version tag ***"
+  fi
+
+  # The build tag marks this Steam build as published. It is only ever pushed once.
+  if ! tagExists "build-${buildid}-${kind}"; then
+    push_tags+=("build-${buildid}-${kind}")
+  fi
+
+  push_tags+=("${moving_tags[@]}")
+  for tag in "${push_tags[@]}"; do
+    docker tag "${build_image}" "${DOCKER_IMAGE}:${tag}" || exit 1
+  done
+  for tag in "${push_tags[@]}"; do
+    docker push "${DOCKER_IMAGE}:${tag}" || exit 1
+  done
+  echo "Published ${DOCKER_IMAGE} as: ${push_tags[*]}"
+}
+
+# Prints why an image has to be built, or nothing when it is up to date.
+#   $1: release or unstable
+#   $2: true when the published image is older than the image sources
+#   $3: the Steam build ID of its branch, empty when unknown
+build_reason() {
+  local kind="$1" outdated="$2" steam_build="$3"
+  if [ "${FORCE_BUILD}" == "true" ]; then
+    echo "FORCE_BUILD is set"
+  elif ! echo "${LATEST_IMAGES}" | grep -qE "^\"([0-9.]+-${kind}(-[0-9]+)?|build-[0-9]+-${kind})\"$"; then
+    echo "no ${kind} image is published yet"
+  elif [ "${outdated}" == "true" ]; then
+    echo "the published image is older than the last change to the Dockerfile or the scripts"
+  elif [ -n "${steam_build}" ] && ! tagExists "build-${steam_build}-${kind}"; then
+    echo "Steam build ${steam_build} is not published yet"
+  fi
+}
 
 if [ "${BUILD_UNSTABLE_VERSIONS}" == true ]; then
   echo -e "\n\n****************************************************************************"
-  echo "The unstable image build is enabled. Checking latest version..."
-
-  NEW_VERSION=$(versionCompare "${LATEST_UNSTABLE_VERSION}" "${LATEST_IMAGE_UNSTABLE_VERSION}")
-
-  # Project Zomboid does not always have an open beta. When Build 42 became stable the
-  # "unstable" beta was removed from Steam, but the forum and the website keep reporting a
-  # version for it (the very same one as the stable build), so the script went on trying
-  # to build it and SteamCMD answered "ERROR! Failed to set beta 'unstable'" every time.
-  # A beta is only worth building while it is actually ahead of the stable build.
-  UNSTABLE_AHEAD=$(versionCompare "${LATEST_UNSTABLE_VERSION}" "${LATEST_STABLE_VERSION}")
-
-  if [ "${UNSTABLE_AHEAD}" != 1 ]; then
-    echo -e "\n\nThe detected unstable version (${LATEST_UNSTABLE_VERSION}) is not ahead of the stable one (${LATEST_STABLE_VERSION}), so there is no open beta right now. Skipping the unstable image.\n\n"
-  elif [ "${FORCE_BUILD}" == "true" ] || [ "${UNSTABLE_OUTDATED}" == "true" ] || [ "${LATEST_IMAGE_UNSTABLE_VERSION}" == "" ] || [ "${NEW_VERSION}" == 1 ]; then
-    if [ "${FORCE_BUILD}" == "true" ]; then
-      echo -e "\n\nFORCE_BUILD is set, rebuilding the unstable image ($LATEST_UNSTABLE_VERSION) as a new revision...\n"
-    elif [ "${UNSTABLE_OUTDATED}" == "true" ]; then
-      echo -e "\n\nThe published unstable image is older than the last change to the Dockerfile or the scripts, rebuilding it ($LATEST_UNSTABLE_VERSION).\n"
-    else
-      echo -e "\n\nA new version of the unstable server was detected ($LATEST_UNSTABLE_VERSION). Creating the new image...\n"
-    fi
-
-    # An empty version would build the invalid tag "<image>:-unstable", but above all it
-    # means the version detection failed and the script should stop instead of publishing
-    # something wrong.
-    if [ -z "${LATEST_UNSTABLE_VERSION}" ] || [ "${LATEST_UNSTABLE_VERSION}" == "0.0.0" ]; then
-      echo -e "\n\n*** ERROR: no unstable version could be detected in the forum or the website, aborting ***\n\n"
-      exit 1
-    fi
-
-    # Stop at the first failure instead of pushing tags that were never built.
-    # Same as the stable image: an already published version is republished as the next
-    # revision instead of overwriting the tag someone may have pinned.
-    UNSTABLE_TAG="${LATEST_UNSTABLE_VERSION}-unstable"
-    if echo "${LATEST_IMAGES}" | grep -q "\"${UNSTABLE_TAG}\""; then
-      REVISION=2
-      while echo "${LATEST_IMAGES}" | grep -q "\"${LATEST_UNSTABLE_VERSION}-unstable-${REVISION}\""; do
-        REVISION=$((REVISION + 1))
-      done
-      UNSTABLE_TAG="${LATEST_UNSTABLE_VERSION}-unstable-${REVISION}"
-      echo "Version ${LATEST_UNSTABLE_VERSION} is already published, publishing it as ${UNSTABLE_TAG} to leave the existing tag untouched"
-    fi
-
-    docker build --compress --no-cache --build-arg STEAMAPPBRANCH=unstable -t ${DOCKER_IMAGE}:latest-unstable -t ${DOCKER_IMAGE}:${UNSTABLE_TAG} . || exit 1
-    docker push ${DOCKER_IMAGE}:${UNSTABLE_TAG} || exit 1
-    docker push ${DOCKER_IMAGE}:latest-unstable || exit 1
-  elif [ "${NEW_VERSION}" == 0 ]; then
-    echo -e "\n\nThere is no new unstable version of the Zomboid server\n\n"
-  elif [ "${NEW_VERSION}" == -1 ]; then
-    echo -e "\n\nServer unstable version (${LATEST_UNSTABLE_VERSION}) is lower than latest docker version (${LATEST_IMAGE_UNSTABLE_VERSION})... Please, check this script because maybe is not working correctly\n\n"
+  echo "Checking the unstable image..."
+  # Project Zomboid does not always have an open beta. Building one while Steam has no such
+  # branch fails with "ERROR! Failed to set beta", and a branch that holds the very same
+  # build as the stable one is not worth a second image.
+  if [ -z "${STEAM_UNSTABLE_BUILD}" ]; then
+    echo "Steam has no public ${STEAM_UNSTABLE_BRANCH} branch right now (or it could not be read), skipping the unstable image."
+  elif [ "${STEAM_UNSTABLE_BUILD}" == "${STEAM_PUBLIC_BUILD}" ]; then
+    echo "The ${STEAM_UNSTABLE_BRANCH} branch holds the same build as the stable one (${STEAM_PUBLIC_BUILD}), skipping the unstable image."
   else
-    echo -e "\n\nThere was an unknown error checking the unstable version.\n\n"
+    REASON=$(build_reason unstable "${UNSTABLE_OUTDATED}" "${STEAM_UNSTABLE_BUILD}")
+    if [ -n "${REASON}" ]; then
+      echo -e "Building the unstable image: ${REASON}.\n"
+      publish_image unstable "${STEAM_UNSTABLE_BRANCH}"
+    else
+      echo "Steam build ${STEAM_UNSTABLE_BUILD} of the unstable branch is already published."
+    fi
   fi
   echo "****************************************************************************"
-  echo -e "\n\n"
 fi
 
 echo -e "\n\n****************************************************************************"
-echo "Checking the latest stable version..."
-NEW_VERSION=$(versionCompare "${LATEST_STABLE_VERSION}" "${LATEST_IMAGE_STABLE_VERSION}")
-
-if [ "${FORCE_BUILD}" == "true" ] || [ "${STABLE_OUTDATED}" == "true" ] || [ "${LATEST_IMAGE_STABLE_VERSION}" == "" ] || [ "${NEW_VERSION}" == 1 ]; then
-  if [ "${FORCE_BUILD}" == "true" ]; then
-    echo -e "\n\nFORCE_BUILD is set, rebuilding the stable image ($LATEST_STABLE_VERSION) as a new revision...\n"
-  elif [ "${STABLE_OUTDATED}" == "true" ]; then
-    echo -e "\n\nThe published stable image is older than the last change to the Dockerfile or the scripts, rebuilding it ($LATEST_STABLE_VERSION).\n"
-  else
-    echo -e "\n\nA new version of the stable server was detected ($LATEST_STABLE_VERSION). Creating the new image...\n"
-  fi
-
-  # An empty version would build the invalid tag "<image>:-release", but above all it
-  # means the version detection failed and the script should stop instead of publishing
-  # something wrong.
-  if [ -z "${LATEST_STABLE_VERSION}" ] || [ "${LATEST_STABLE_VERSION}" == "0.0.0" ]; then
-    echo -e "\n\n*** ERROR: no stable version could be detected in the forum or the website, aborting ***\n\n"
-    exit 1
-  fi
-
-  # Stop at the first failure. Only the exit status of the last push used to be reported,
-  # so a failed build or a failed intermediate push was masked by the "latest" push that
-  # followed it and the job still looked green.
-  # Never overwrite a version tag that is already published: whoever pinned
-  # 42.20.4-release has to keep getting the very same image. When the version is already
-  # out and the image is built again (because the Dockerfile or the scripts changed), it
-  # goes out as the next revision of that version instead, and the moving tags follow it.
-  STABLE_TAG="${LATEST_STABLE_VERSION}-release"
-  if echo "${LATEST_IMAGES}" | grep -q "\"${STABLE_TAG}\""; then
-    REVISION=2
-    while echo "${LATEST_IMAGES}" | grep -q "\"${LATEST_STABLE_VERSION}-release-${REVISION}\""; do
-      REVISION=$((REVISION + 1))
-    done
-    STABLE_TAG="${LATEST_STABLE_VERSION}-release-${REVISION}"
-    echo "Version ${LATEST_STABLE_VERSION} is already published, publishing it as ${STABLE_TAG} to leave the existing tag untouched"
-  fi
-
-  docker build --compress --no-cache -t ${DOCKER_IMAGE}:latest -t ${DOCKER_IMAGE}:latest-release -t ${DOCKER_IMAGE}:${STABLE_TAG} . || exit 1
-  docker push ${DOCKER_IMAGE}:${STABLE_TAG} || exit 1
-  docker push ${DOCKER_IMAGE}:latest-release || exit 1
-  docker push ${DOCKER_IMAGE}:latest || exit 1
-elif [ "${NEW_VERSION}" == 0 ]; then
-  echo -e "\n\nThere is no new stable version of the Zomboid server\n\n"
-elif [ "${NEW_VERSION}" == -1 ]; then
-  echo -e "\n\nServer stable version (${LATEST_STABLE_VERSION}) is lower than latest docker version (${LATEST_IMAGE_STABLE_VERSION})... Please, check this script because maybe is not working correctly\n\n"
+echo "Checking the stable image..."
+REASON=$(build_reason release "${STABLE_OUTDATED}" "${STEAM_PUBLIC_BUILD}")
+if [ -n "${REASON}" ]; then
+  echo -e "Building the stable image: ${REASON}.\n"
+  publish_image release public
+elif [ -z "${STEAM_PUBLIC_BUILD}" ]; then
+  # Without the Steam build there is no telling whether a new build is out. Fail the run, so
+  # a lookup that stays broken shows up as a failed workflow instead of silently never
+  # building again.
+  echo "*** ERROR: could not read the Steam build of the public branch, so new builds cannot be detected ***"
+  exit 1
 else
-  echo -e "\n\nThere was an unknown error checking the stable version.\n\n"
+  echo "Steam build ${STEAM_PUBLIC_BUILD} of the stable branch is already published."
 fi
 echo "****************************************************************************"
-echo -e "\n\n"

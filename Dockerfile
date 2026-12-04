@@ -69,6 +69,7 @@ RUN mkdir -p "${HOMEDIR}/Zomboid"
 WORKDIR ${HOMEDIR}
 # Expose ports
 EXPOSE 16261-16262/udp \
+  8766-8767/udp \
   27015/tcp
 HEALTHCHECK --interval=2m --timeout=3s --start-period=10m --retries=5 \
   CMD nc -z -u -w 2 "${IP:-127.0.0.1}" "${PORT:-16261}" || exit 1

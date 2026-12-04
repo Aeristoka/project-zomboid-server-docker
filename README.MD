@@ -72,7 +72,7 @@ The game's own `ProjectZomboid64.json` already selects ZGC and sets `-XX:-OmitSt
 
 `SOFTRESET:` Performs a soft reset in the server. More info in the Soft Reset section.
 
-`STEAMPORT1 & STEAMPORT2:` Sets the two additional ports required for steam to work. I guess that those ports are UDP, but it can be also TCP.
+`STEAMPORT1 & STEAMPORT2:` Sets the two additional UDP ports Steam uses (the `SteamPort1` and `SteamPort2` INI settings, 8766 and 8767 by default). `docker-compose.yml` publishes whichever ports these variables name, so change them here rather than only in the INI file.
 
 `STEAMVAC:` Enables or disables de SteamVac protection in server
 
@@ -189,8 +189,16 @@ In the scripts folders there are three scripts:
 
 * entry.sh: The script used in the image to start the server
 * search_folder.sh: Script to search through mod folders for any maps
-* get_updates.sh: will perform a search of the latest version on the forum and the website to download and build the latest stable and unstable version. The local image will be created and it will try to upload the image to the Dockerhub website, but it will fail by the lack of permissions.
+* get_updates.sh: builds and publishes the stable image, and the unstable one while Steam has an open `unstable` beta, whenever there is something new to publish. It needs Docker, and pushing needs Docker Hub permissions for the image.
 
-Besides new Project Zomboid versions, the scheduled workflow also rebuilds the image whenever the Dockerfile or the scripts copied into it changed after the published image was built, so a merged fix reaches Docker Hub within six hours without any manual step. To publish right away instead of waiting, run the `Docker Image CI` workflow manually with the `force_build` option ticked, or run the script by hand with `FORCE_BUILD=true ./scripts/get_updates.sh`.
+The scheduled workflow asks Steam (through SteamCMD) for the current build ID of each branch, and builds whenever a build is not published yet. That includes hotfixes that keep the version number. It also rebuilds the image whenever the Dockerfile or the scripts copied into it changed after the published image was built, so a merged fix reaches Docker Hub within six hours without any manual step. To publish right away instead of waiting, run the `Docker Image CI` workflow manually with the `force_build` option ticked, or run the script by hand with `FORCE_BUILD=true ./scripts/get_updates.sh`. If Steam cannot be reached, the workflow fails rather than silently never building again.
+
+Every image is tagged with:
+
+* `<version>-release`: the server version, read from the built image itself (for example `42.22.2-release`).
+* `build-<Steam build ID>-release`: the Steam build it holds. This tag is how the workflow knows a build is already published.
+* `latest` and `latest-release`: these move to the newest image.
+
+The unstable image gets the same tags with `unstable`, and `latest-unstable`.
 
 A version that is already published is never overwritten: rebuilding it publishes a new revision of that version (`42.20.4-release-2`, then `-3`, and so on) and moves `latest` and `latest-release` to it, so a pinned version tag always keeps pointing at the same image.

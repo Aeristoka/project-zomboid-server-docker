@@ -22,6 +22,11 @@ services:
       # was unreachable from outside the container.
       - "${PORT:-16261}:${PORT:-16261}/udp"
       - "${UDPPORT:-16262}:${UDPPORT:-16262}/udp"
+      # Steam ports (SteamPort1 and SteamPort2 in the INI file, 8766 and 8767 by default),
+      # following STEAMPORT1 and STEAMPORT2 from the .env file. Before, they were passed to
+      # the server but never published, so changing them made Steam unreachable.
+      - "${STEAMPORT1:-8766}:${STEAMPORT1:-8766}/udp"
+      - "${STEAMPORT2:-8767}:${STEAMPORT2:-8767}/udp"
       # RCON is only published on the host loopback. Remove the 127.0.0.1 prefix to allow
       # remote RCON (and then set a strong RCONPASSWORD).
       - "127.0.0.1:27015:27015/tcp"
