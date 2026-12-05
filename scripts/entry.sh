@@ -1,6 +1,6 @@
 #!/bin/bash
 
-cd ${STEAMAPPDIR}
+cd "${STEAMAPPDIR}" || exit 1
 
 # Until the server is launched (see "Graceful shutdown" below) there is nothing to save, but
 # PID 1 ignores signals it has no handler for, so a `docker stop` during the update, the
@@ -73,7 +73,23 @@ if is_true "${FORCEUPDATE}"; then
   else
     STEAMAPPBRANCH_ARGS=(-beta "${STEAMAPPBRANCH}")
   fi
-  run_interruptible bash "${STEAMCMDDIR}/steamcmd.sh" +force_install_dir "${STEAMAPPDIR}" +login anonymous +app_update "${STEAMAPPID}" "${STEAMAPPBRANCH_ARGS[@]}" validate +quit
+  UPDATED=false
+  for attempt in 1 2 3; do
+    if run_interruptible bash "${STEAMCMDDIR}/steamcmd.sh" +force_install_dir "${STEAMAPPDIR}" +login anonymous +app_update "${STEAMAPPID}" "${STEAMAPPBRANCH_ARGS[@]}" validate +quit; then
+      UPDATED=true
+      break
+    fi
+    if [ "${attempt}" != "3" ]; then
+      echo "*** WARNING: server update failed (attempt ${attempt}/3), retrying in 10s... ***"
+      run_interruptible sleep 10
+    fi
+  done
+  if [ "${UPDATED}" != "true" ]; then
+    # The update was explicitly requested: starting the old version silently would hide
+    # a network or SteamCMD problem instead of letting the operator see it.
+    echo "*** ERROR: FORCEUPDATE was set but the server update failed after 3 attempts, aborting ***"
+    exit 1
+  fi
   # steamcmd runs as root here, so hand the updated game files back to the server user.
   run_interruptible fix_ownership "${STEAMAPPDIR}"
 fi
@@ -134,6 +150,22 @@ fi
 # Option to perform a Soft Reset
 if is_true "${SOFTRESET}"; then
   JVM_OPTS+=("-Dsoftreset")
+fi
+
+# Project Zomboid reads the translation from the Java user.language property, which Java
+# derives from LANG. That only selects the right folder when the ISO language code matches
+# the folder name under media/lua/shared/Translate (ES, FR, DE...). Codes such as JP, KO,
+# CN, CH, UA, NO, PTBR, ES_MX, ES_CL and AR need to be set explicitly.
+if [ -n "${PZ_LANGUAGE}" ]; then
+  PZ_LANGUAGE="${PZ_LANGUAGE^^}"
+  if [[ ! "${PZ_LANGUAGE}" =~ ^[A-Z][A-Z_]*$ ]]; then
+    echo "*** ERROR: PZ_LANGUAGE='${PZ_LANGUAGE}' is not a valid language code ***"
+    exit 1
+  fi
+  if [ ! -d "${STEAMAPPDIR}/media/lua/shared/Translate/${PZ_LANGUAGE}" ]; then
+    echo "*** WARNING: PZ_LANGUAGE='${PZ_LANGUAGE}' has no translation folder, the server will fall back to English ***"
+  fi
+  JVM_OPTS+=("-Duser.language=${PZ_LANGUAGE}")
 fi
 
 # A JVM flag the JVM rejects stops the server from starting, and with a restart policy the
@@ -341,13 +373,19 @@ if [ ! -f "${SERVERINI}" ]; then
   touch "${SERVERINI}"
 fi
 
+# Escape the characters that are special in a sed replacement. Map names and mod-provided
+# values reach sed, so `&` (whole match), `\` and the `|` delimiter have to be quoted.
+escape_sed_replacement() {
+  printf '%s' "$1" | sed 's/[&|\\]/\\&/g'
+}
+
 # Set an option in the server INI file: replace it when present, append it when missing.
 set_ini_option() {
   local key="$1"
   local value="$2"
 
   if grep -q "^${key}=" "${SERVERINI}"; then
-    value=$(printf '%s' "$value" | sed 's/[&|\\]/\\&/g')
+    value=$(escape_sed_replacement "$value")
     sed -i "s|^${key}=.*|${key}=${value}|" "${SERVERINI}"
   else
     printf '%s=%s\n' "$key" "$value" >> "${SERVERINI}"
@@ -426,6 +464,8 @@ else
 fi
 
 # Check 'search_folder.sh' script for details
+# Workshop content lives under the game's app id (108600), not under STEAMAPPID, which is
+# the dedicated server app (380870).
 WORKSHOP_CONTENT_DIR="${STEAMAPPDIR}/steamapps/workshop/content/108600"
 MAPS_FILE="${HOMEDIR}/maps.txt"
 SPAWNREGIONS_FILE="${HOMEDIR}/Zomboid/Server/${SERVERNAME}_spawnregions.lua"
@@ -536,9 +576,14 @@ if [ -n "${map_list}" ] || [ -n "${previous_auto_maps}" ]; then
   # there yet. Editing it unconditionally failed with an error on every new server.
   if [ -n "${map_list}" ] && [ -f "${SPAWNREGIONS_FILE}" ]; then
     for string in "${found_entries[@]}"; do
-        if ! grep -qF "\"$string\"" "${SPAWNREGIONS_FILE}"; then
+        [ -z "${string}" ] && continue
+        # Match the file field literally instead of the bare map name: a loose match can
+        # mistake "Map" for "Map2", and a regex match breaks on names with dots or
+        # brackets.
+        if ! grep -Fq "media/maps/${string}/spawnpoints.lua" "${SPAWNREGIONS_FILE}"; then
           if [ -e "${STEAMAPPDIR}/media/maps/$string/spawnpoints.lua" ]; then
             result="{ name = \"$string\", file = \"media/maps/$string/spawnpoints.lua\" },"
+            result=$(escape_sed_replacement "$result")
             sed -i "/function SpawnRegions()/,/return {/ {    /return {/ a\
             \\\t\t$result
             }" "${SPAWNREGIONS_FILE}"
@@ -553,7 +598,7 @@ fi
 # The server picks its language from LANG, but a locale that was never generated in the
 # image is silently ignored by glibc, so the language change looks like it did nothing.
 # Warn about it instead, pointing at the build argument that generates extra locales.
-if [ -n "${LANG}" ] && ! locale -a 2>/dev/null | grep -qix "${LANG/.UTF-8/.utf8}"; then
+if [ -n "${LANG}" ] && ! locale -a 2>/dev/null | sed -E 's/\.utf-?8$/.utf8/I' | grep -Fxiq "$(printf '%s' "${LANG}" | sed -E 's/\.utf-?8$/.utf8/I')"; then
   echo "*** WARNING: the locale ${LANG} is not generated in this image, so the server will fall back to the default one. Rebuild the image with --build-arg EXTRA_LOCALES=\"${LANG}\" to add it ***"
 fi
 
@@ -562,6 +607,10 @@ fi
 export LD_LIBRARY_PATH="${STEAMAPPDIR}/jre64/lib:${LD_LIBRARY_PATH}"
 
 ## Fix the permissions in the data and workshop folders
+# Create both roots first: a fresh container has no steamapps/workshop directory yet.
+mkdir -p "${STEAMAPPDIR}/steamapps/workshop" "${HOMEDIR}/Zomboid"
+# Every file is still checked, so a mod added from outside the container and owned by
+# another user is fixed even when the root folder already belongs to steam.
 run_interruptible fix_ownership "${STEAMAPPDIR}/steamapps/workshop" "${HOMEDIR}/Zomboid"
 # When binding a host folder with Docker to the container, the resulting folder has these permissions "d---" (i.e. NO `rwx`) 
 # which will cause runtime issues after launching the server.
@@ -633,12 +682,26 @@ shutdown_server() {
 # irrelevant.
 export LANG
 cd "${STEAMAPPDIR}" || exit 1
-pwd
+
+# Until the server PID exists the real handler cannot wait for it, but a signal in that
+# small window must not kill this script and leave an orphaned server behind. Park the
+# request in a flag and shut the server down as soon as it has been started.
+SERVER_PID=""
+SHUTDOWN_REQUESTED=0
+pre_launch_shutdown() {
+  SHUTDOWN_REQUESTED=1
+}
+trap pre_launch_shutdown TERM INT
+
 runuser -u steam -- ./start-server.sh "${ARGS[@]}" <"${SERVER_CONSOLE}" &
 SERVER_PID=$!
 
 # Installed only once the PID is known, so the handler can never reference an unset PID.
 trap shutdown_server TERM INT
+
+if [ "${SHUTDOWN_REQUESTED}" == "1" ]; then
+  shutdown_server
+fi
 
 wait "${SERVER_PID}"
 SERVER_EXIT=$?

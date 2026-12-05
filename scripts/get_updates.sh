@@ -29,6 +29,14 @@ BUILD_UNSTABLE_VERSIONS=true
 # the current version, never on top of an existing version tag.
 FORCE_BUILD="${FORCE_BUILD:-false}"
 
+# Fail at once on a missing tool instead of halfway through a run.
+for dependency in curl jq git docker awk; do
+  if ! command -v "${dependency}" >/dev/null 2>&1; then
+    echo "*** ERROR: ${dependency} is required but was not found, aborting ***"
+    exit 1
+  fi
+done
+
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 cd "${SCRIPT_DIR}/../" || exit 1
 
