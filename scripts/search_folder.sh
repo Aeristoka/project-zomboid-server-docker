@@ -1,9 +1,11 @@
 #!/bin/bash
 #
-# Usage: search_folder.sh <workshop content folder> [workshop id...]
+# Usage: ENABLED_MODS="<Mods= value>" search_folder.sh <workshop content folder> [workshop id...]
 #
-# Makes the maps shipped by the given workshop items available in ${STEAMAPPDIR}/media/maps
-# and appends their names, semicolon separated, to ${HOMEDIR}/maps.txt for entry.sh.
+# Makes the maps shipped by the enabled mods of the given workshop items available in
+# ${STEAMAPPDIR}/media/maps and appends their names, semicolon separated, to
+# ${HOMEDIR}/maps.txt for entry.sh. ENABLED_MODS is the Mods= line of the server INI: a mod
+# that is not in it is not loaded by the game, so its maps are skipped.
 #
 # The maps are symlinked rather than copied: media/maps is inside the container, not on a
 # volume, so copies were made again (gigabytes for big maps) every time the container was
@@ -38,6 +40,24 @@ if [ ! -d "$parent_folder" ] || [ "$#" -eq 0 ]; then
     exit 0
 fi
 
+# The enabled mod IDs, one per line. Build 42 writes each ID with a leading backslash
+# ("\modA;\modB"), Build 41 without one: compare the bare IDs.
+enabled_ids=$(tr ';' '\n' <<< "${ENABLED_MODS}" | sed 's/^[[:space:]]*\\*//; s/[[:space:]]*$//' | grep -v '^$')
+
+# Succeeds when the mod in folder $1 is enabled. Its ID is the id= line of a mod.info,
+# found in the mod root (Build 41) or in a version or common folder (Build 42); every
+# mod.info of the mod is checked, since a mod can give each build its own.
+mod_enabled() {
+    local id
+    while IFS= read -r id; do
+        if grep -Fxq -- "$id" <<< "$enabled_ids"; then
+            return 0
+        fi
+    done < <(cat "$1/mod.info" "$1"/*/mod.info 2>/dev/null | tr -d '\r' \
+             | sed -n 's/^[[:space:]]*id[[:space:]]*=[[:space:]]*//p' | sed 's/[[:space:]]*$//')
+    return 1
+}
+
 # Links the maps of one workshop item, and lists them in maps.txt.
 search_item() {
     local item="$1"
@@ -46,6 +66,11 @@ search_item() {
     [ -d "$item/mods" ] || return
 
     for mod_folder in "$item/mods"/*; do
+        if ! mod_enabled "$mod_folder"; then
+            echo "Skipping mod folder $(basename "$mod_folder"): its mod ID is not in Mods="
+            continue
+        fi
+
         # Pick ONE maps folder per mod, most specific first: B42 version folders
         # (42/, 42.13/, newest first), then common/, any other subfolder, and the
         # mod root (B41) last. Linking every candidate mixed B41 and B42 files.

@@ -481,13 +481,21 @@ if grep -q "^WorkshopItems=" "${SERVERINI}"; then
 fi
 IFS=";" read -ra workshop_item_ids <<< "${workshop_items}"
 
+# A workshop item often holds several mods (a map plus a vehicle pack, or one variant of the
+# map per mod), and only the ones listed in Mods= are loaded. Their maps are the only ones
+# linked and added to Map=: a map whose mod is not enabled cannot be loaded by the game.
+enabled_mods=""
+if grep -q "^Mods=" "${SERVERINI}"; then
+  enabled_mods="$(grep -m1 "^Mods=" "${SERVERINI}" | cut -d "=" -f2- | tr -d '\r')"
+fi
+
 # Run the script as a child process instead of sourcing it, so an `exit` in it cannot tear
 # down this entrypoint. It always runs, even with no workshop items, because it is also what
 # removes the links of maps whose mod is gone.
 # The script only ever appends to the file, so drop any leftover from a previous run.
 map_list=""
 rm -f "${MAPS_FILE}"
-run_interruptible bash /server/scripts/search_folder.sh "${WORKSHOP_CONTENT_DIR}" "${workshop_item_ids[@]}"
+ENABLED_MODS="${enabled_mods}" run_interruptible bash /server/scripts/search_folder.sh "${WORKSHOP_CONTENT_DIR}" "${workshop_item_ids[@]}"
 
 # The file is only written when at least one of the scanned mods ships maps.
 if [ -f "${MAPS_FILE}" ]; then

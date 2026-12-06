@@ -218,7 +218,9 @@ writes `Mods=`, `WorkshopItems=` and `Map=` from the host: `PZ_HOME=./data pzmm 
 export <SERVERNAME>`. Pair it with `SELF_MANAGED_MODS=true`.
 
 Maps shipped by the Workshop items listed in `WorkshopItems=` are linked (not copied) into
-the game's `media/maps` folder and added to `Map=`. The maps added this way are remembered in
+the game's `media/maps` folder and added to `Map=`. Only the mods enabled in `Mods=` count:
+when a Workshop item holds several mods and you enable just one of them, the maps of the
+others are left out (a mod's ID is the `id=` line of its `mod.info`). The maps added this way are remembered in
 `Zomboid/Server/<SERVERNAME>_automaps.txt`, so when a mod is removed its maps leave `Map=`
 again, while the entries you added by hand are kept. A mod folder named like one of the
 game's own maps (spawn-location mods do this) is listed in `Map=` but never replaces the
@@ -405,7 +407,8 @@ On every start the entrypoint:
 3. Builds the argument list from the environment variables, tries the JVM arguments on the
    bundled JVM, and creates the server INI if needed, writing the options that are set
    (`Password`, `RCONPassword`, `Public`, `PublicName`, `UDPPort`, `Mods`, `WorkshopItems`).
-4. Detects the maps shipped by the Workshop items in `WorkshopItems=`, links them into
+4. Detects the maps shipped by the mods enabled in `Mods=` (from the Workshop items in
+   `WorkshopItems=`), links them into
    `media/maps` and merges them into the INI `Map=` line without discarding manual edits,
    removing the maps of mods that are gone. It also adds their spawn regions when the
    spawn-regions file already exists.
@@ -430,7 +433,7 @@ downloaded during a start is detected and added on the next one.
 | Script | Purpose |
 |---|---|
 | `entry.sh` | Container entrypoint: configuration, map detection, permissions, server launch and graceful shutdown. |
-| `search_folder.sh` | Searches the Workshop items in use for maps and links them into `media/maps`. |
+| `search_folder.sh` | Searches the enabled mods of the Workshop items in use for maps and links them into `media/maps`. |
 | `get_updates.sh` | Detects new server builds from Steam (through SteamCMD), builds and publishes the stable image and, while Steam has an open beta (`pre-release`, or `unstable` as it was called before), the beta image. It is meant to run in CI. |
 
 The scheduled `Docker Image CI` workflow runs every six hours. It builds whenever Steam has
