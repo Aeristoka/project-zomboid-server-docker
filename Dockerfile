@@ -1,7 +1,9 @@
 ###########################################################
 # Dockerfile that builds a Project Zomboid Gameserver
 ###########################################################
-FROM cm2network/steamcmd:root
+# Pinned to the Debian release explicitly: ":root" follows whatever release the
+# upstream image currently defaults to, which would change the OS silently.
+FROM cm2network/steamcmd:root-trixie
 
 LABEL maintainer="daniel.carrasco@electrosoftcloud.com"
 
@@ -16,8 +18,10 @@ ARG STEAMAPPBRANCH="public"
 # Promote the ARG value to an ENV for runtime
 ENV STEAMAPPBRANCH=$STEAMAPPBRANCH
 
-# Install required packages
+# Install required packages. The upstream image is rebuilt only now and then, so
+# upgrade the base packages too, to pick up Debian security fixes since its last build.
 RUN apt-get update \
+  && apt-get upgrade -y \
   && apt-get install -y --no-install-recommends --no-install-suggests \
   ca-certificates \
   dos2unix \

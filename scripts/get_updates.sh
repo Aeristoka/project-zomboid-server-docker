@@ -23,7 +23,7 @@ STEAMAPPID=380870
 # names: "unstable" for the Build 42 beta, "pre-release" since. Whichever public one exists
 # is used; when several do, the one with the newest build (build IDs only grow).
 STEAM_BETA_BRANCHES="pre-release unstable"
-STEAMCMD_IMAGE="cm2network/steamcmd:root"
+STEAMCMD_IMAGE="cm2network/steamcmd:root-trixie"
 BUILD_UNSTABLE_VERSIONS=true
 # Build even when nothing new was detected. The result is published as a new revision of
 # the current version, never on top of an existing version tag.
