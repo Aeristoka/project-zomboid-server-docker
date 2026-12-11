@@ -5,6 +5,10 @@
 # upstream image currently defaults to, which would change the OS silently.
 FROM cm2network/steamcmd:root-trixie
 
+# The upstream image is republished only now and then, so upgrade the packages it
+# ships first, to pick up Debian security fixes released since its last build.
+RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/*
+
 LABEL maintainer="daniel.carrasco@electrosoftcloud.com"
 
 ENV STEAMAPPID=380870
@@ -18,10 +22,8 @@ ARG STEAMAPPBRANCH="public"
 # Promote the ARG value to an ENV for runtime
 ENV STEAMAPPBRANCH=$STEAMAPPBRANCH
 
-# Install required packages. The upstream image is rebuilt only now and then, so
-# upgrade the base packages too, to pick up Debian security fixes since its last build.
+# Install required packages
 RUN apt-get update \
-  && apt-get upgrade -y \
   && apt-get install -y --no-install-recommends --no-install-suggests \
   ca-certificates \
   dos2unix \
