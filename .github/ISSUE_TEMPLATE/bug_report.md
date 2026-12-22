@@ -23,7 +23,7 @@ If applicable, add logs to help explain your problem.
  - OS: [e.g. Ubuntu 20.04]
  - docker-compose version [`docker-compose --version`]
  - docker-version [`docker --version`]
- - .env file without the admin pass [`grep -v "ADMINPASSWORD" .env`]
+ - .env file without the passwords [`grep -v "PASSWORD" .env`]
  - Image version used [e.g. 41.65]
 
 **Additional context**

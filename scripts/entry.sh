@@ -90,7 +90,7 @@ if is_true "${FORCEUPDATE}"; then
     echo "*** ERROR: FORCEUPDATE was set but the server update failed after 3 attempts, aborting ***"
     exit 1
   fi
-  # steamcmd runs as root here, so hand the updated game files back to the server user.
+  # SteamCMD switches to the steam user on its own, so this normally finds nothing to change.
   run_interruptible fix_ownership "${STEAMAPPDIR}"
 fi
 
@@ -303,6 +303,11 @@ if [ -n "${ADMINPASSWORD}" ]; then
       echo "*** WARNING: ADMINPASSWORD is still the default value from .env.template, and the admin account is about to be created with it. Change it before starting a new server ***"
     fi
   fi
+elif [ ! -f "${SERVER_DB}" ] && ! is_true "${COOP}"; then
+  # The server would ask for the password on its console, where nobody can answer, and wait
+  # there forever while the container looks like it is running.
+  echo "*** ERROR: ADMINPASSWORD is not set and the server does not exist yet (${SERVER_DB} not found). It is needed to create the admin account on the first start, set it and start the container again ***"
+  exit 1
 fi
 
 # Server password (Doesn't work)
@@ -317,16 +322,16 @@ if [ -n "${SERVERPRESET}" ]; then
     echo "*** ERROR: the preset ${SERVERPRESET} doesn't exists. Please fix the configuration before start the server ***"
     exit 1
   # If SandboxVars files doesn't exists or replace is true, copy the file
-  elif [ ! -f "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua" ] || is_true "${SERVERPRESETREPLACE}"; then
+  elif [ ! -f "${ZOMBOID_DIR}/Server/${SERVERNAME}_SandboxVars.lua" ] || is_true "${SERVERPRESETREPLACE}"; then
     echo "*** INFO: New server will be created using the preset ${SERVERPRESET} ***"
-    echo "*** Copying preset file from \"${STEAMAPPDIR}/media/lua/shared/Sandbox/${SERVERPRESET}.lua\" to \"${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua\" ***"
-    mkdir -p "${HOMEDIR}/Zomboid/Server/"
-    cp -f "${STEAMAPPDIR}/media/lua/shared/Sandbox/${SERVERPRESET}.lua" "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua"
-    sed -i "1s/return.*/SandboxVars = \{/" "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua"
+    echo "*** Copying preset file from \"${STEAMAPPDIR}/media/lua/shared/Sandbox/${SERVERPRESET}.lua\" to \"${ZOMBOID_DIR}/Server/${SERVERNAME}_SandboxVars.lua\" ***"
+    mkdir -p "${ZOMBOID_DIR}/Server/"
+    cp -f "${STEAMAPPDIR}/media/lua/shared/Sandbox/${SERVERPRESET}.lua" "${ZOMBOID_DIR}/Server/${SERVERNAME}_SandboxVars.lua"
+    sed -i "1s/return.*/SandboxVars = \{/" "${ZOMBOID_DIR}/Server/${SERVERNAME}_SandboxVars.lua"
     # Remove carriage return
-    dos2unix "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua"
+    dos2unix "${ZOMBOID_DIR}/Server/${SERVERNAME}_SandboxVars.lua"
     # I have seen that the file is created in execution mode (755). Change the file mode for security reasons.
-    chmod 644 "${HOMEDIR}/Zomboid/Server/${SERVERNAME}_SandboxVars.lua"
+    chmod 644 "${ZOMBOID_DIR}/Server/${SERVERNAME}_SandboxVars.lua"
   fi
 fi
 
@@ -367,10 +372,20 @@ fi
 # file didn't exist yet), so these variables required a manual restart to take effect.
 # Pre-creating an empty INI file fixes that: the server loads it on first boot, keeps
 # the options set here and fills in every missing option with its default value.
-SERVERINI="${HOMEDIR}/Zomboid/Server/${SERVERNAME}.ini"
+SERVERINI="${ZOMBOID_DIR}/Server/${SERVERNAME}.ini"
 if [ ! -f "${SERVERINI}" ]; then
-  mkdir -p "${HOMEDIR}/Zomboid/Server/"
+  mkdir -p "${ZOMBOID_DIR}/Server/"
   touch "${SERVERINI}"
+fi
+
+# An INI edited by hand can have Windows line endings, which would become part of the last
+# value of every line read below, or no newline at the end, which would glue the next
+# appended option to the last line.
+if grep -q $'\r$' "${SERVERINI}"; then
+  sed -i 's/\r$//' "${SERVERINI}"
+fi
+if [ -n "$(tail -c 1 "${SERVERINI}")" ]; then
+  echo >> "${SERVERINI}"
 fi
 
 # Escape the characters that are special in a sed replacement. Map names and mod-provided
@@ -468,10 +483,9 @@ fi
 # the dedicated server app (380870).
 WORKSHOP_CONTENT_DIR="${STEAMAPPDIR}/steamapps/workshop/content/108600"
 MAPS_FILE="${HOMEDIR}/maps.txt"
-SPAWNREGIONS_FILE="${HOMEDIR}/Zomboid/Server/${SERVERNAME}_spawnregions.lua"
-# The maps this script added to Map= on the previous start, one per line. It is what lets a
-# map leave Map= again once its mod is removed, without touching the entries added by hand.
-AUTOMAPS_FILE="${HOMEDIR}/Zomboid/Server/${SERVERNAME}_automaps.txt"
+SPAWNREGIONS_FILE="${ZOMBOID_DIR}/Server/${SERVERNAME}_spawnregions.lua"
+# Older versions of this script tracked the maps they had added to Map= in this file.
+rm -f "${ZOMBOID_DIR}/Server/${SERVERNAME}_automaps.txt"
 
 # Only the workshop items the server actually uses are scanned. They are read back from the
 # INI so that SELF_MANAGED_MODS setups, whose list is not in WORKSHOP_IDS, work the same way.
@@ -503,111 +517,62 @@ if [ -f "${MAPS_FILE}" ]; then
   rm -f "${MAPS_FILE}"
 fi
 
-previous_auto_maps=""
-if [ -f "${AUTOMAPS_FILE}" ]; then
-  previous_auto_maps=$(<"${AUTOMAPS_FILE}")
-fi
-
-if [ -n "${map_list}" ] || [ -n "${previous_auto_maps}" ]; then
-  [ -n "${map_list}" ] && echo "*** INFO: Found maps including ${map_list} ***"
-  # set_ini_option appends the Map= line when a brand new INI does not have it yet.
-  # Merge the detected maps into the Map= line instead of rebuilding it from the scan.
-  # Rebuilding threw away every manual edit on each start: a map folder shipped by two
-  # mod folders (a map plus its patch mod, or a B41 and a B42 copy inside one workshop
-  # item) landed in the line twice, e.g. "Map=AZSpawn;AZSpawn;Muldraugh, KY"; map folders
-  # the scan cannot see (a mod that is not laid out as mods/<mod>/media/maps) were
-  # dropped; and the load order the admin chose was replaced by the order the folders
-  # happen to be read in.
-  BASE_MAP="Muldraugh, KY"
-  current_maps=""
-  if grep -q "^Map=" "${SERVERINI}"; then
-    current_maps="$(grep -m1 "^Map=" "${SERVERINI}" | cut -d "=" -f2-)"
+# Map= is rebuilt from the enabled mods on every start, so it always follows the mods that are
+# added and removed. Manual edits to it are discarded on purpose. The maps are listed in the
+# order of WorkshopItems=, and the base map goes last, where the game expects it.
+BASE_MAP="Muldraugh, KY"
+IFS=";" read -ra found_entries <<< "${map_list}"
+maps=""
+for entry in "${found_entries[@]}"; do
+  if [ -z "${entry}" ] || [ "${entry}" == "${BASE_MAP}" ]; then
+    continue
   fi
+  # Two mods can ship a map with the same name (a map plus its patch): list it once.
+  case ";${maps}" in *";${entry};"*) continue ;; esac
+  maps+="${entry};"
+done
+echo "*** INFO: Setting Map= from the enabled mods: ${maps}${BASE_MAP} ***"
+set_ini_option "Map" "${maps}${BASE_MAP}"
 
-  IFS=";" read -ra found_entries <<< "${map_list}"
-  mapfile -t previous_auto_entries <<< "${previous_auto_maps}"
-
-  # True when the first argument is one of the following ones.
-  in_list() {
-    local needle="$1" item
-    shift
-    for item in "$@"; do
-      [ "${item}" == "${needle}" ] && return 0
-    done
-    return 1
-  }
-
-  merged_maps=""
-  add_map() {
-    [ -z "${1}" ] && return
-    [ "${1}" == "${BASE_MAP}" ] && return
-    case ";${merged_maps}" in *";${1};"*) return;; esac
-    merged_maps+="${1};"
-  }
-
-  # What the INI already lists keeps its place, except the maps this script added before
-  # whose mod no longer provides them. Anything newly found is appended after it, and the
-  # base map stays last where the game expects it.
-  IFS=";" read -ra current_entries <<< "${current_maps}"
-  unknown_entries=""
-  for entry in "${current_entries[@]}"; do
-    if in_list "${entry}" "${previous_auto_entries[@]}" && ! in_list "${entry}" "${found_entries[@]}"; then
-      echo "*** INFO: Removing map ${entry} from Map=, the mod that provided it is no longer used ***"
-      continue
+# Keep the spawn regions in line with the maps. The server writes this file itself on its
+# first run, so it may not be there yet.
+if [ -f "${SPAWNREGIONS_FILE}" ]; then
+  # Drop the regions whose spawn points file is gone: their mod was removed or disabled. The
+  # regions of the game's own maps always have their file, so they stay.
+  while IFS= read -r spawn_file; do
+    if [ -n "${spawn_file}" ] && [ ! -e "${STEAMAPPDIR}/${spawn_file}" ]; then
+      echo "*** INFO: Removing the spawn region of ${spawn_file}, no enabled mod provides it ***"
+      # The path goes through the environment because awk -v would interpret backslashes.
+      if spawn_regions=$(SPAWN_FILE="\"${spawn_file}\"" awk 'index($0, ENVIRON["SPAWN_FILE"]) == 0' "${SPAWNREGIONS_FILE}"); then
+        printf '%s\n' "${spawn_regions}" > "${SPAWNREGIONS_FILE}"
+      fi
     fi
-    if [ -n "${entry}" ] && [ "${entry}" != "${BASE_MAP}" ] && ! in_list "${entry}" "${found_entries[@]}"; then
-      unknown_entries+="${entry};"
+  done <<< "$(grep -E '^[[:space:]]*\{.*\},?[[:space:]]*$' "${SPAWNREGIONS_FILE}" | grep -oE '"media/maps/[^"]+/spawnpoints\.lua"' | tr -d '"')"
+
+  # Add the regions of the maps that ship spawn points and are not listed yet
+  for string in "${found_entries[@]}"; do
+    [ -z "${string}" ] && continue
+    # Match the file field literally instead of the bare map name: a loose match can
+    # mistake "Map" for "Map2", and a regex match breaks on names with dots or
+    # brackets.
+    if ! grep -Fq "media/maps/${string}/spawnpoints.lua" "${SPAWNREGIONS_FILE}" \
+      && [ -e "${STEAMAPPDIR}/media/maps/${string}/spawnpoints.lua" ]; then
+      result="{ name = \"$string\", file = \"media/maps/$string/spawnpoints.lua\" },"
+      result=$(escape_sed_replacement "$result")
+      sed -i "/function SpawnRegions()/,/return {/ {    /return {/ a\
+      \\\t\t$result
+      }" "${SPAWNREGIONS_FILE}"
     fi
-    add_map "${entry}"
   done
-  for entry in "${found_entries[@]}"; do
-    add_map "${entry}"
-  done
-
-  set_ini_option "Map" "${merged_maps}${BASE_MAP}"
-
-  # Tracking starts with this version of the script, so on the first start with it nothing
-  # is known about the entries already in Map=. List the ones no used mod provides: they
-  # were added by hand, belong to a game map, or are left over from a removed mod.
-  if [ ! -f "${AUTOMAPS_FILE}" ] && [ -n "${unknown_entries}" ]; then
-    echo "*** INFO: These Map= entries are not provided by any workshop item in use: ${unknown_entries} If any of them is left over from a removed mod, remove it from Map= by hand once. From now on, maps of removed mods are removed automatically ***"
-  fi
-
-  if [ -n "${map_list}" ]; then
-    printf '%s\n' "${found_entries[@]}" > "${AUTOMAPS_FILE}"
-  else
-    rm -f "${AUTOMAPS_FILE}"
-  fi
-
-  # Checks which added maps have spawnpoints.lua files and adds them to the spawnregions file if they aren't already added
-  # The server writes the spawnregions file itself on its first run, so it may not be
-  # there yet. Editing it unconditionally failed with an error on every new server.
-  if [ -n "${map_list}" ] && [ -f "${SPAWNREGIONS_FILE}" ]; then
-    for string in "${found_entries[@]}"; do
-        [ -z "${string}" ] && continue
-        # Match the file field literally instead of the bare map name: a loose match can
-        # mistake "Map" for "Map2", and a regex match breaks on names with dots or
-        # brackets.
-        if ! grep -Fq "media/maps/${string}/spawnpoints.lua" "${SPAWNREGIONS_FILE}"; then
-          if [ -e "${STEAMAPPDIR}/media/maps/$string/spawnpoints.lua" ]; then
-            result="{ name = \"$string\", file = \"media/maps/$string/spawnpoints.lua\" },"
-            result=$(escape_sed_replacement "$result")
-            sed -i "/function SpawnRegions()/,/return {/ {    /return {/ a\
-            \\\t\t$result
-            }" "${SPAWNREGIONS_FILE}"
-          fi
-        fi
-    done
-  elif [ -n "${map_list}" ]; then
-    echo "*** INFO: The spawn regions file does not exist yet, the spawn points of the new maps will be added on the next start ***"
-  fi
+elif [ -n "${map_list}" ]; then
+  echo "*** INFO: The spawn regions file does not exist yet, the spawn points of the new maps will be added on the next start ***"
 fi
 
 # The server picks its language from LANG, but a locale that was never generated in the
 # image is silently ignored by glibc, so the language change looks like it did nothing.
 # Warn about it instead, pointing at the build argument that generates extra locales.
 if [ -n "${LANG}" ] && ! locale -a 2>/dev/null | sed -E 's/\.utf-?8$/.utf8/I' | grep -Fxiq "$(printf '%s' "${LANG}" | sed -E 's/\.utf-?8$/.utf8/I')"; then
-  echo "*** WARNING: the locale ${LANG} is not generated in this image, so the server will fall back to the default one. Rebuild the image with --build-arg EXTRA_LOCALES=\"${LANG}\" to add it ***"
+  echo "*** WARNING: the locale ${LANG} is not generated in this image, so the server will fall back to the default one. To add it, rebuild the image with ${LANG} added to the EXTRA_LOCALES build argument. Keep the existing entries: the argument replaces the whole default list ***"
 fi
 
 # Fix to a bug in start-server.sh that causes to no preload a library:
@@ -616,14 +581,14 @@ export LD_LIBRARY_PATH="${STEAMAPPDIR}/jre64/lib:${LD_LIBRARY_PATH}"
 
 ## Fix the permissions in the data and workshop folders
 # Create both roots first: a fresh container has no steamapps/workshop directory yet.
-mkdir -p "${STEAMAPPDIR}/steamapps/workshop" "${HOMEDIR}/Zomboid"
+mkdir -p "${STEAMAPPDIR}/steamapps/workshop" "${ZOMBOID_DIR}"
 # Every file is still checked, so a mod added from outside the container and owned by
 # another user is fixed even when the root folder already belongs to steam.
-run_interruptible fix_ownership "${STEAMAPPDIR}/steamapps/workshop" "${HOMEDIR}/Zomboid"
+run_interruptible fix_ownership "${STEAMAPPDIR}/steamapps/workshop" "${ZOMBOID_DIR}"
 # When binding a host folder with Docker to the container, the resulting folder has these permissions "d---" (i.e. NO `rwx`) 
 # which will cause runtime issues after launching the server.
 # Fix it the adding back `rwx` permissions for the file owner (steam user)
-chmod 755 "${HOMEDIR}/Zomboid"
+chmod 755 "${ZOMBOID_DIR}"
 
 #############################################
 #                                           #

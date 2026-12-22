@@ -72,7 +72,9 @@ Without Compose, the equivalent command is:
 docker run -d --name pz-server \
   --restart unless-stopped \
   --stop-timeout 120 \
-  -p 16261:16261/udp -p 16262:16262/udp -p 27015:27015/tcp \
+  -p 16261:16261/udp -p 16262:16262/udp \
+  -p 8766:8766/udp -p 8767:8767/udp \
+  -p 127.0.0.1:27015:27015/tcp \
   -v "$PWD/data:/home/steam/Zomboid" \
   -v "$PWD/workshop-mods:/home/steam/pz-dedicated/steamapps/workshop" \
   --env-file .env \
@@ -214,17 +216,19 @@ A commonly misnamed variable (`MODS`, `MOD_ID`, `WORKSHOP_ITEMS`…) set instead
 instead of being cleared.
 
 [PZMM](https://github.com/SEVNC3/pz-mod-manager) is an example of an external manager that
-writes `Mods=`, `WorkshopItems=` and `Map=` from the host: `PZ_HOME=./data pzmm server
+writes `Mods=` and `WorkshopItems=` from the host (its `Map=` is replaced, see below): `PZ_HOME=./data pzmm server
 export <SERVERNAME>`. Pair it with `SELF_MANAGED_MODS=true`.
 
 Maps shipped by the Workshop items listed in `WorkshopItems=` are linked (not copied) into
 the game's `media/maps` folder and added to `Map=`. Only the mods enabled in `Mods=` count:
 when a Workshop item holds several mods and you enable just one of them, the maps of the
-others are left out (a mod's ID is the `id=` line of its `mod.info`). The maps added this way are remembered in
-`Zomboid/Server/<SERVERNAME>_automaps.txt`, so when a mod is removed its maps leave `Map=`
-again, while the entries you added by hand are kept. A mod folder named like one of the
-game's own maps (spawn-location mods do this) is listed in `Map=` but never replaces the
-game's folder.
+others are left out (a mod's ID is the `id=` line of its `mod.info`).
+
+`Map=` is rebuilt from the enabled mods on every start: the maps of added mods appear, those
+of removed mods disappear, and manual edits to the line are discarded. Maps are listed in the
+order of `WORKSHOP_IDS`, with `Muldraugh, KY` last; change that order when two maps overlap.
+A mod folder named like one of the game's own maps (spawn-location mods do this) is listed in
+`Map=` but never replaces the game's folder.
 
 ### Updates
 
@@ -316,7 +320,7 @@ and `PZ_LANGUAGE=CN` gives Simplified Chinese text with a matching system locale
 
 | Variable | Default | Description |
 |---|---|---|
-| `CACHEDIR` | — (server default: `$HOME/Zomboid`) | Server data directory (`-cachedir`). When set, mount that path on a persistent volume instead of `/home/steam/Zomboid`. |
+| `CACHEDIR` | — (server default: `$HOME/Zomboid`) | Server data directory (`-cachedir`). When set, mount that path on a persistent volume instead of `/home/steam/Zomboid`. The INI, the sandbox preset and the map files are written there too. |
 
 ## Build-time variables
 
@@ -409,9 +413,8 @@ On every start the entrypoint:
    (`Password`, `RCONPassword`, `Public`, `PublicName`, `UDPPort`, `Mods`, `WorkshopItems`).
 4. Detects the maps shipped by the mods enabled in `Mods=` (from the Workshop items in
    `WorkshopItems=`), links them into
-   `media/maps` and merges them into the INI `Map=` line without discarding manual edits,
-   removing the maps of mods that are gone. It also adds their spawn regions when the
-   spawn-regions file already exists.
+   `media/maps` and rebuilds the INI `Map=` line from them. When the spawn-regions file
+   already exists, it also adds their spawn regions and removes those of maps that are gone.
 5. Warns when the requested `LANG` was not generated in the image.
 6. Fixes the ownership of the files in the data and Workshop folders that the `steam`
    user does not own yet.
@@ -474,7 +477,8 @@ folder.
 ### The server does not start on the first run
 
 `ADMINPASSWORD` is mandatory until the server has created its data at least once. Set it and
-start the container. It is ignored from then on, and can be removed.
+start the container; without it the entrypoint stops with an error. It is ignored from then
+on, and can be removed.
 
 ### `ERROR! Failed to set beta 'unstable'`
 

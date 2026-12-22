@@ -21,7 +21,7 @@ Docker image for a Project Zomboid dedicated server. README.MD covers usage and 
 - Runs as root (PID 1) until `runuser` starts the server as `steam`.
 - Run slow pre-launch steps through `run_interruptible`, or `docker stop` hangs.
 - Write INI values with `set_ini_option`. An empty variable means "leave the INI alone", except `MOD_IDS` and `WORKSHOP_IDS`, where it clears the entry.
-- Never discard manual edits to `Map=`.
+- `Map=` is rebuilt from the enabled mods on every start, so adding or removing mods fixes up the server by itself. Manual edits to it are discarded on purpose.
 
 ## Testing
 - No test suite. Run `bash -n` on each script in `scripts/` (one file per call); use `docker build .` for image changes (downloads the full game server).

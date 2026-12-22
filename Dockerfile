@@ -66,6 +66,8 @@ RUN for attempt in 1 2 3; do \
 # the download is retried a few times before failing the build.
 RUN set -x \
   && mkdir -p "${STEAMAPPDIR}" \
+  # Before the download: SteamCMD switches to the steam user even when started as root, and
+  # silently installs into ~/Steam instead when it cannot write to this folder.
   && chown -R "${USER}:${USER}" "${STEAMAPPDIR}" \
   && if [ -z "${STEAMAPPBRANCH}" ] || [ "${STEAMAPPBRANCH}" = "public" ]; then BETA_ARGS=""; \
      else BETA_ARGS="-beta ${STEAMAPPBRANCH}"; fi \
@@ -98,7 +100,7 @@ RUN set -x \
 COPY --chown=${USER}:${USER} --chmod=550 scripts/entry.sh scripts/search_folder.sh /server/scripts/
 
 # Create required folders to keep their permissions on mount
-RUN mkdir -p "${HOMEDIR}/Zomboid"
+RUN mkdir -p "${HOMEDIR}/Zomboid" && chown "${USER}:${USER}" "${HOMEDIR}/Zomboid"
 
 WORKDIR ${HOMEDIR}
 # Expose ports

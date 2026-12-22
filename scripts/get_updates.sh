@@ -282,6 +282,7 @@ build_reason() {
   fi
 }
 
+UNSTABLE_FAILED=false
 if [ "${BUILD_UNSTABLE_VERSIONS}" == true ]; then
   echo -e "\n\n****************************************************************************"
   echo "Checking the unstable image..."
@@ -296,7 +297,12 @@ if [ "${BUILD_UNSTABLE_VERSIONS}" == true ]; then
     REASON=$(build_reason unstable "${UNSTABLE_OUTDATED}" "${STEAM_UNSTABLE_BUILD}")
     if [ -n "${REASON}" ]; then
       echo -e "Building the unstable image from the ${STEAM_UNSTABLE_BRANCH} branch: ${REASON}.\n"
-      publish_image unstable "${STEAM_UNSTABLE_BRANCH}"
+      # In a subshell, so a broken beta does not stop the stable image from being built. The
+      # run is still reported as failed at the end.
+      if ! ( publish_image unstable "${STEAM_UNSTABLE_BRANCH}" ); then
+        echo "*** ERROR: the unstable image could not be published, continuing with the stable one ***"
+        UNSTABLE_FAILED=true
+      fi
     else
       echo "Steam build ${STEAM_UNSTABLE_BUILD} of the ${STEAM_UNSTABLE_BRANCH} branch is already published."
     fi
@@ -320,3 +326,8 @@ else
   echo "Steam build ${STEAM_PUBLIC_BUILD} of the stable branch is already published."
 fi
 echo "****************************************************************************"
+
+if [ "${UNSTABLE_FAILED}" == "true" ]; then
+  echo "*** ERROR: the unstable image was not published, see above ***"
+  exit 1
+fi
